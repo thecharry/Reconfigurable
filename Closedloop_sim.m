@@ -64,11 +64,14 @@ function log = Closedloop_sim(params, B, sim_cfg_override)
     log.Position_Window_History = NaN(1, max_ctrl);
     log.Alloc_Mode_History = strings(1, max_ctrl);
     log.Active_Diagnosis_History = zeros(1, max_ctrl);
+    log.Estimated_Faults_History = cell(1,max_ctrl);
+    log.Table_Selection_History = cell(1,max_ctrl);
     log.Control_Time = zeros(1, max_ctrl);
     log.Control_Period = params.T;
     log.Total_Pulse = 0;% 整个任务累计总喷气时长
     log.Control_Count = 0;% 控制更新次数
     log.faulty_thrusters = [];
+    log.configured_faults = true_faults;
     log.estimated_faults = [];
     log.faulty_time = sim_cfg.faulty_time;
     log.diagnosis_time = NaN;
@@ -166,6 +169,8 @@ function log = Closedloop_sim(params, B, sim_cfg_override)
             log.Alloc_Mode_History(log.Control_Count) = string(Get_Info_Field(alloc_info, 'mode', 'unknown'));
             log.Active_Diagnosis_History(log.Control_Count) = active_diag_thruster;
             log.Control_Time(log.Control_Count) = t;
+            log.Estimated_Faults_History{log.Control_Count}=estimated_faults;
+            log.Table_Selection_History{log.Control_Count}=Get_Info_Field(alloc_info,'table_selection',[]);
             % 更新时间
             next_ctrl = next_ctrl + params.T;
         end
@@ -232,9 +237,169 @@ function log = Closedloop_sim(params, B, sim_cfg_override)
     log.Alloc_Mode_History = log.Alloc_Mode_History(1:log.Control_Count);
     log.Active_Diagnosis_History = log.Active_Diagnosis_History(1:log.Control_Count);
     log.Control_Time = log.Control_Time(1:log.Control_Count);
+    log.Estimated_Faults_History=log.Estimated_Faults_History(1:log.Control_Count);
+    log.Table_Selection_History=log.Table_Selection_History(1:log.Control_Count);
     log.estimated_faults = estimated_faults;
     log.diagnosis_time = diagnosis_time;
     log.diagnosis_success = diagnosis_success;
+    % 事件区间统计不会把积分步数当作干扰超限次数。
+    log.Actual_Interference = Actual_Interference_Statistics();
+
+    function result = Actual_Interference_Statistics()
+        % 三策略统一口径：实际瞬时输出在当前请求力/力矩方向之外的分量。
+        % 这包含多轴分时带来的方向波动，不把沿指令方向的欠控制叫干扰。
+        % 剩余能力：维持正在喷气的任务不变，只用空闲健康成员产生反向纯轴输出。
+        % 为连续即时能力，未保证新增补偿满足最小脉宽、未来排程或闭环稳定性。
+        result=struct('version',2,'definition','instantaneous_transverse_requested_direction', ...
+            'reserve_definition','idle_strategy_pure_axis_or_async_fault_single_axis_direct_cut', ...
+            'reserve_includes_timing_limits',false,'reserve_includes_joint_compensation',false, ...
+            'segments',zeros(0,8),'nominal',Empty_Stats(),'fault',Empty_Stats(), ...
+            'unknown_intervals',0,'reserve_models',{{}});
+        domainKeys={}; domains={}; reserveCache=containers.Map('KeyType','char','ValueType','any');
+        lpOptions=optimoptions('linprog','Display','none');
+        scales=max(abs(Matrix_conf),[],2); scales(scales<1e-12)=1;
+        previous=false(2,2); % 行=标况/故障，列=力/力矩
+        lastEnd=[-inf,-inf];
+        for cycle=1:log.Control_Count
+            start=log.Control_Time(cycle);
+            finish=min([start+params.T,N*dt]);
+            if finish<=start, continue; end
+            pulse=log.Pulse_Command_History(:,cycle);
+            schedule=log.Pulse_Schedule_History{cycle};
+            if isempty(schedule) || ~isfield(schedule,'intervals') || log.Active_Diagnosis_History(cycle)>0
+                intervals=cell(params.Num,1);
+                for ti=1:params.Num
+                    if pulse(ti)>0, intervals{ti}=[0,min(params.T,pulse(ti))]; end
+                end
+                schedule=struct('intervals',{intervals});
+            end
+            edges=[0;finish-start];
+            for ti=1:params.Num
+                iv=schedule.intervals{ti}; if ~isempty(iv), edges=[edges;iv(:,1);iv(:,2)]; end %#ok<AGROW>
+            end
+            if ~isempty(true_faults) && log.faulty_time>start && log.faulty_time<finish
+                edges(end+1)=log.faulty_time-start;
+            end
+            edges=unique(max(0,min(finish-start,edges)));
+            req=log.Requested_Wrench_History(:,cycle);
+            for ei=1:numel(edges)-1
+                a=start+edges(ei); b=start+edges(ei+1); if b-a<1e-12, continue; end
+                mid=(edges(ei)+edges(ei+1))/2;
+                faultNow=~isempty(true_faults) && a>=log.faulty_time-1e-12;
+                faults=[]; if faultNow, faults=true_faults; end
+                on=Scheduled_Thruster_On(schedule,mid,params.Num); on(faults)=false;
+                wrench=Matrix_conf*double(on); interference=zeros(6,1);
+                for family=1:2
+                    rr=(family-1)*3+(1:3); direction=req(rr);
+                    if norm(direction)>1e-12
+                        interference(rr)=wrench(rr)-direction*(direction'*wrench(rr))/(direction'*direction);
+                    else
+                        interference(rr)=wrench(rr);
+                    end
+                end
+                estimated=log.Estimated_Faults_History{cycle};
+                key=[sprintf('%d,',estimated),'/',sprintf('%d,',faults)];
+                di=find(strcmp(domainKeys,key),1);
+                if isempty(di)
+                    cp=params; cp.continuous_capability_only=true;
+                    mode='synchronous_time_division';
+                    if isfield(cp,'alloc_mode'), mode=char(string(cp.alloc_mode)); end
+                    joint=strcmpi(mode,'joint_optimization') || ...
+                        (isfield(cp,'allocation_strategy') && strcmpi(cp.allocation_strategy,'joint_optimization'));
+                    asyncFault=~joint && ~isempty(estimated) && ...
+                        any(strcmpi(mode,{'asynchronous_time_division','task_book'}));
+                    if asyncFault
+                        domain=struct('allocation_domain','async_fault_direct_cut');
+                    else
+                        if ~joint && any(strcmpi(mode,{'asynchronous_time_division','task_book'}))
+                            % 标况补偿仍读取实际主份组，不能把待解决的硬件占位包络当策略能力。
+                            cp.alloc_mode='synchronous_time_division'; cp.disable_synchronous_tiers=true;
+                        end
+                        [~,domain]=Thruster_invocation(zeros(3,1),zeros(3,1),Matrix_conf,estimated,cp);
+                    end
+                    domainKeys{end+1}=key; domains{end+1}=domain; di=numel(domains);
+                end
+                domain=domains{di};
+                if ~any(strcmp(result.reserve_models,domain.allocation_domain))
+                    result.reserve_models{end+1}=domain.allocation_domain;
+                end
+                cacheKey=[key,'|',sprintf('%d',on)];
+                if isKey(reserveCache,cacheKey)
+                    capacity=reserveCache(cacheKey);
+                else
+                    if strcmp(domain.allocation_domain,'async_fault_direct_cut')
+                        cp=params; cp.idle_axis_reserve_only=true;
+                        cp.idle_duty_limit=double(~on); cp.idle_duty_limit(faults)=0;
+                        [~,reserveInfo]=Thruster_invocation(zeros(3,1),zeros(3,1),Matrix_conf,estimated,cp);
+                        capacity=reserveInfo.axis_capacity;
+                    else
+                        if strcmp(domain.allocation_domain,'independent_continuous')
+                            R=eye(params.Num); R=R(:,domain.healthy);
+                        else
+                            R=zeros(params.Num,numel(domain.groups));
+                            for gi=1:numel(domain.groups)
+                                gg=domain.groups(gi);
+                                % 平均纯的兜底组不能算瞬时纯补偿能力。
+                                if gg.backup_candidates, continue; end
+                                R(gg.thrusters,gi)=gg.ratio;
+                            end
+                        end
+                        free=ones(params.Num,1); free(on)=0; free(faults)=0;
+                        W=bsxfun(@rdivide,Matrix_conf*R,scales); capacity=zeros(6,2);
+                        for ax=1:6
+                            other=setdiff(1:6,ax);
+                            for dc=1:2
+                                signValue=2*dc-3;
+                                if isempty(R) || ~any(R(:)), continue; end
+                                try
+                                    [~,obj,flag]=linprog(-signValue*W(ax,:)',R,free,W(other,:), ...
+                                        zeros(5,1),zeros(size(R,2),1),[],lpOptions);
+                                    if flag==1
+                                        capacity(ax,dc)=max(0,-obj*scales(ax));
+                                    elseif flag==-2
+                                        capacity(ax,dc)=0;
+                                    else
+                                        capacity(ax,dc)=NaN;
+                                    end
+                                catch
+                                    capacity(ax,dc)=NaN;
+                                end
+                            end
+                        end
+                    end % 异步故障直接截取 / 原纯组或独立域
+                    reserveCache(cacheKey)=capacity;
+                end
+                over=false(1,2); unknown=false;
+                for ax=1:6
+                    if abs(interference(ax))<=1e-8*scales(ax), continue; end
+                    dc=1+(interference(ax)<0); reserve=capacity(ax,dc);
+                    if ~isfinite(reserve), unknown=true; continue; end
+                    over(1+(ax>3))=over(1+(ax>3)) || abs(interference(ax))>reserve+1e-8*scales(ax);
+                end
+                state=1+faultNow; name='nominal'; if faultNow, name='fault'; end
+                stats=result.(name);
+                stats.peak_force=max(stats.peak_force,norm(interference(1:3)));
+                stats.peak_torque=max(stats.peak_torque,norm(interference(4:6)));
+                if a>lastEnd(state)+1e-9, previous(state,:)=false; end
+                starts=over & ~previous(state,:);
+                stats.force_count=stats.force_count+starts(1);
+                stats.torque_count=stats.torque_count+starts(2);
+                stats.force_duration=stats.force_duration+over(1)*(b-a);
+                stats.torque_duration=stats.torque_duration+over(2)*(b-a);
+                stats.evaluated_duration=stats.evaluated_duration+b-a;
+                stats.unknown_duration=stats.unknown_duration+unknown*(b-a);
+                result.(name)=stats; previous(state,:)=over; lastEnd(state)=b;
+                result.unknown_intervals=result.unknown_intervals+unknown;
+                result.segments(end+1,:)=[a,b,faultNow,norm(interference(1:3)), ...
+                    norm(interference(4:6)),over,unknown]; %#ok<AGROW>
+            end
+        end
+    end
+
+    function stats = Empty_Stats()
+        stats=struct('peak_force',0,'peak_torque',0,'force_count',0,'torque_count',0, ...
+            'force_duration',0,'torque_duration',0,'evaluated_duration',0,'unknown_duration',0);
+    end
 
     %% 仿真参数设置
     function sim_cfg = Sim_config(params, sim_cfg_override)

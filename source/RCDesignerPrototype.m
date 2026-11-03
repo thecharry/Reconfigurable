@@ -1605,7 +1605,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         function results = evaluateReconfigJudgment(app, layoutName, B, params, faultSets)
             layoutParams = params;
             layoutParams.Num = size(B, 2);
-            layoutParams.evaluation_model = 'continuous_judgment';
+            layoutParams.evaluation_model = 'hardware_judgment';
             template = struct('LayoutName', '', 'FaultSet', '', ...
                 'JcForce', NaN, 'JcTorque', NaN, 'Jc6D', NaN, ...
                 'PolicyReconfigurable', false, 'HardwareForce',0,'HardwareTorque',0, ...
@@ -1651,11 +1651,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
 %                         item.Conclusion = '硬件纯轴能力不足';
 %                     end
                     if isReconfig
-                        item.Conclusion = '可重构：原点在实际六维包络内部';
+                        item.Conclusion = '可重构：理论力和力矩包络原点裕度均为正';
                     elseif Z.Hardware(row).reconfigurable
-                        item.Conclusion = '不可重构：原点不在实际六维包络内部';
+                        item.Conclusion = '不可重构：理论力或力矩包络原点裕度为零';
                     else
-                        item.Conclusion = '不可重构：理论六维包络也无原点内邻域';
+                        item.Conclusion = '不可重构：理论力或力矩包络原点裕度为零';
                     end
                     results(end + 1, 1) = item; %#ok<AGROW>
                 end
@@ -1774,9 +1774,9 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 axesText = repmat({'+X'; '-X'; '+Y'; '-Y'; '+Z'; '-Z'}, 2, 1);
                 types = [repmat({'轨道控制'}, 6, 1); repmat({'姿态控制'}, 6, 1)];
                 strategy.ColumnNames = {'控制类型', '标况下调用（原布局）', ...
-                    '故障下调用（原布局）', '调用状态（原布局）'};
+                    '故障下调用（原布局）', '调用状态（原布局）','复用状态（原布局）'};
                 strategy.Data = [cellstr(strcat(string(types), string(axesText))), ...
-                    repmat({'等待生成'}, 12, 3)];
+                    repmat({'等待生成'}, 12, 4)];
                 strategy.FaultRows = false(12, 1);
             end
             if ~isfield(strategy, 'FaultRows')
@@ -1801,7 +1801,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     else
                         condition = ['故障', app.faultSetText(faultCases{caseIndex})];
                     end
-                    % Keep the requested 4/7-column contract in all-fault mode.
+                    % Keep the requested 5/9-column contract in all-fault mode.
                     % A full-width section row identifies each 12-row case block.
                     heading = repmat({''}, 1, numel(caseResult.ColumnNames));
                     heading{1} = condition;
@@ -2010,8 +2010,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.SimulationActualVerificationSummaryLabel.Layout.Column = 1;
             app.SimulationActualVerificationTable = uitable( ...
                 app.SimulationActualVerificationGrid);
-            app.SimulationActualVerificationTable.ColumnWidth = {180, 150, ...
-                155, 145, 130, 170};
+            app.SimulationActualVerificationTable.ColumnWidth = 'auto';
             app.SimulationActualVerificationTable.RowName = {};
             app.SimulationActualVerificationTable.Layout.Row = 2;
             app.SimulationActualVerificationTable.Layout.Column = 1;
@@ -2039,13 +2038,20 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.SimulationActualVerificationTable.ColumnName = ...
                 verification.ColumnNames;
             app.SimulationActualVerificationTable.Data = verification.Data;
+            app.SimulationActualVerificationSummaryLabel.Tooltip = [ ...
+                '三策略均比较实际输出在请求力/力矩方向之外的瞬时分量（含多轴分时波动）。', ...
+                '超限：任一轴方向外分量超过该策略空闲健康成员的反向纯轴连续补偿能力。', ...
+                '异步故障按逐轴伪逆和逐台截取计算单轴补偿；不代表任意多轴补偿能力。', ...
+                '方向外分量包含正常多轴分时波动；沿指令方向的欠控制须看控制残差。', ...
+                '连续超限计一次，时间按喷气事件区间累计；不代表闭环不可控。', ...
+                '能力不含最小脉宽及未来排程限制，未确定区间不计为已通过。'];
         end
 
         function verification = buildActualInvocationVerification(~, ...
                 matrixConf, logs, labels)
             % 只统计实际闭环结果；故障工况的指标从故障时刻开始计算。
             rowCount = numel(logs);
-            data = cell(rowCount, 6);
+            data = cell(rowCount, 14);
             for caseIndex = 1:rowCount
                 logData = logs{caseIndex};
                 cycleCount = min([numel(logData.Control_Time), ...
@@ -2053,7 +2059,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     size(logData.Actual_Wrench_History, 2)]);
                 if cycleCount < 1
                     data(caseIndex, :) = {labels{caseIndex}, '-', '-', ...
-                        '-', '-', 0};
+                        '-', '-', 0, '-', '-', '-', '-', '-', '-', '-', '未评估'};
                     continue;
                 end
 
@@ -2073,6 +2079,9 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 activeCycles = requestedMagnitude > 1e-9;
                 isFaultCase = isfield(logData, 'faulty_thrusters') && ...
                     ~isempty(logData.faulty_thrusters);
+                if isfield(logData,'configured_faults')
+                    isFaultCase=~isempty(logData.configured_faults);
+                end
                 evaluatedCycles = true(1, cycleCount);
                 if isFaultCase && isfield(logData, 'faulty_time')
                     evaluatedCycles = logData.Control_Time(1:cycleCount) >= ...
@@ -2124,14 +2133,59 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 end
                 rawPulseOverPeriodCount = sum(rawMaxPulse(evaluatedCycles) > ...
                     logData.Control_Period + 1e-9);
-                data(caseIndex, :) = {labels{caseIndex}, nominalResidualText, ...
+                extra={'-','-','-','-','-','-','-'};
+                if isfield(logData,'Actual_Interference')
+                    stats=logData.Actual_Interference.nominal;
+                    if isFaultCase, stats=logData.Actual_Interference.fault; end
+                    if stats.evaluated_duration>0
+                        extra={sprintf('%.3e N',stats.peak_force),sprintf('%.3e N m',stats.peak_torque), ...
+                            stats.force_count,stats.force_duration,stats.torque_count, ...
+                            stats.torque_duration,stats.unknown_duration};
+                    else
+                        extra={'未进入该工况','未进入该工况','-','-','-','-','-'};
+                    end
+                end
+                tableStatus='未记录';
+                if isJoint
+                    tableStatus='联合分配（全部健康推力器可用）';
+                elseif isFaultCase && isfield(logData,'Alloc_Mode_History') && ...
+                        any(strcmpi(string(logData.Alloc_Mode_History(1:cycleCount)),'asynchronous_time_division'))
+                    tableStatus='故障后全轴同向效率伪逆分配';
+                elseif isfield(logData,'Table_Selection_History')
+                    used=logData.Table_Selection_History(evaluatedCycles);
+                    flags={};
+                    for ti=1:numel(used)
+                        diag=used{ti}; if isempty(diag), continue; end
+                        if ~diag.valid
+                            text='调用表不可行';
+                            if ~strcmp(diag.status,'infeasible'), text='选组未确定'; end
+                            if isfinite(diag.minimum_required_max_axis_reuse)
+                                text=sprintf('%s（至少复用%d轴）',text,diag.minimum_required_max_axis_reuse);
+                            end
+                        elseif ~diag.complete_directions
+                            text='部分方向有纯控制组，其余方向不可调用';
+                        else
+                            text='12向纯控制组可用（不要求全台覆盖）';
+                            if isfield(diag,'priority_tiers') && any(diag.priority_tiers(:)>=2)
+                                text='12向调用组可用（含周期平均备用）';
+                            end
+                        end
+                        flags{end+1}=text; %#ok<AGROW>
+                    end
+                    if ~isempty(flags), tableStatus=strjoin(unique(flags,'stable'),'；'); end
+                end
+                data(caseIndex, :) = [{labels{caseIndex}, nominalResidualText, ...
                     faultResidualText, orbitCrossTorqueText, ...
-                    attitudeCrossForceText, rawPulseOverPeriodCount};
+                    attitudeCrossForceText, rawPulseOverPeriodCount},extra,{tableStatus}];
             end
             verification.Data = data;
             verification.ColumnNames = {'工况', '标况平均相对控制残差', ...
                 '故障后平均相对控制残差', '轨控最大干扰力矩', ...
-                '姿控最大干扰力', '脉宽超控制周期次数'};
+                '姿控周期平均干扰力峰值', '脉宽超控制周期次数', ...
+                '瞬时方向外干扰力峰值','瞬时方向外干扰力矩峰值', ...
+                '干扰力超限次数','干扰力超限累计时间(s)', ...
+                '干扰力矩超限次数','干扰力矩超限累计时间(s)','能力未确定时间(s)','调用表状态'};
+            verification.ColumnNames{4}='轨控周期平均干扰力矩峰值';
             verification.Summary = '实际干扰对比';
         end
 
@@ -2913,7 +2967,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 '3. 在“优化设计”页运行调用可重构优先的布局优化，并在右侧查看当前布局、三视图和布局参数；\n', ...
                 '4. 可用右上角下拉框切换布局，导入布局后会自动加入方案列表；\n', ...
                 '5. 在“输入条件”页设置故障台数、编号、时刻和复用策略；调用策略页直接生成当前配置的方案；\n', ...
-                '6. 在“可重构评价”页对比连续分配下的实际/理论控制能力，实际干扰结合闭环仿真分析；\n', ...
+                '6. 在“可重构评价”页对比开关组合凸包的实际/理论能力；异步及联合策略包络待解决；\n', ...
                 '7. 判断、调用和仿真页右上角可返回条件设置或布局选择，并可直接运行当前模块。']);
             uialert(app.UIFigure, message, 'RC-Designer 使用说明');
         end
@@ -3362,7 +3416,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 app.SingleFaultTable.Data = singleFault.Data;
                 app.SingleFaultTable.ColumnWidth = 'auto';
                 app.SingleFaultInfoLabel.Text = [singleFault.WeightText, ...
-                    '。按当前策略计算；参考指令未全通过时不参与综合评分。平均分只含通过工况，综合评分不代替闭环仿真。'];
+                    '。控制能力为开关组合包络裕度；异步与联合优化暂用理论组合（待解决）。时序/参考指令评价独立保留，综合评分不替代闭环验证。'];
                 for layoutIndex=1:numel(layoutSet)
                     app.EvaluationResult(layoutIndex).Score=mean(singleFault.Evaluations{layoutIndex}.Score,'omitnan');
                 end
@@ -3497,12 +3551,38 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     'CaseLayoutIndices', layoutIndices, 'CaseBodyHalfSizes', {bodySizes}, ...
                     'FaultSets', {allFaultSets}, 'FaultLogs', {logs}, 'FaultLabels', {labels});
                 app.plotSimulationResult(logs, labels);
-                verification = app.buildActualInvocationVerification(matrices, logs, labels);
+                % 原响应/脉宽/时序页继续展示用户选择的策略；仅实际干扰表扩展三策略。
+                modes={'synchronous_time_division','asynchronous_time_division','joint_optimization'};
+                modeNames={'同步分时复用','异步分时复用','联合优化复用'};
+                strategyLogs={}; strategyLabels={}; strategyMatrices={};
+                for modeIndex=1:numel(modes)
+                    for logIndex=1:numel(logs)
+                        if strcmpi(params.alloc_mode,modes{modeIndex})
+                            caseLog=logs{logIndex};
+                        else
+                            comparisonParams=params; comparisonParams.alloc_mode=modes{modeIndex};
+                            comparisonParams.allocation_strategy='primary_backup';
+                            caseLayout=layoutSet(layoutIndices(logIndex));
+                            app.setBusy(sprintf('正在对比实际干扰｜%s｜%s',modeNames{modeIndex},labels{logIndex}));
+                            caseLog=app.runClosedloopCase(comparisonParams,caseLayout.B,simCfg,allFaultSets{logIndex});
+                        end
+                        % 对比表不保存额外策略的高频状态副本，避免长仿真三倍占用内存。
+                        highRate={'Time','Y','Y_euler','R','V','E','O','Pulse_Widths'};
+                        highRate=intersect(highRate,fieldnames(caseLog));
+                        strategyLogs{end+1}=rmfield(caseLog,highRate); %#ok<AGROW>
+                        strategyLabels{end+1}=[modeNames{modeIndex},'｜',labels{logIndex}]; %#ok<AGROW>
+                        strategyMatrices{end+1}=matrices{logIndex}; %#ok<AGROW>
+                    end
+                end
+                app.SimulationLog.StrategyComparisonLogs=strategyLogs;
+                app.SimulationLog.StrategyComparisonLabels=strategyLabels;
+                verification = app.buildActualInvocationVerification(strategyMatrices, strategyLogs, strategyLabels);
+                app.SimulationLog.ActualInterferenceComparison=verification;
                 app.updateActualInvocationVerification(verification);
                 app.SimulationViewTabGroup.SelectedTab = app.SimulationPositionTab;
-                app.updateReport(sprintf('闭环仿真完成：%d个布局，%d个工况；故障时刻=%.3g s，复用策略=%s。', ...
+                app.updateReport(sprintf('闭环仿真完成：%d个布局，%d个工况；故障时刻=%.3g s，响应页策略=%s；实际干扰已完成三策略对比。', ...
                     numel(layoutSet), numel(logs), simCfg.faulty_time, app.AllocationModeDropDown_2.Value));
-                app.setStatus(sprintf('闭环仿真完成｜%d个布局｜%d个工况', numel(layoutSet), numel(logs)));
+                app.setStatus(sprintf('闭环仿真完成｜%d个布局｜%d个工况｜三策略干扰对比', numel(layoutSet), numel(logs)));
             catch ME
                 app.showError('闭环仿真失败', ME);
             end
@@ -4134,7 +4214,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             % Create EvaluationTable
             app.EvaluationTable = uitable(app.JudgmentDetailGrid);
 %             app.EvaluationTable.ColumnName = {'故障编号'; '时序验证力/N'; '时序验证力矩/Nm'; '归一化最弱轴'; '理论单轴力/N'; '理论单轴力矩/Nm'; '时序验证方向/12'; '等脉宽方向/12'; '参考通过/%'; '判断结果'};
-            app.EvaluationTable.ColumnName = {'故障编号'; '实际纯轴力/N'; '实际纯轴力矩/Nm'; '归一化最弱轴'; '理论纯轴力/N'; '理论纯轴力矩/Nm'; '连续方向/12'; '原点六维内点判断'};
+            app.EvaluationTable.ColumnName = {'故障编号'; '理论力包络原点距/N'; '理论力矩包络原点距/Nm'; '六维邻域下界（补充）'; '理论力裕度/N'; '理论力矩裕度/Nm'; '六维纯方向/12（补充）'; '理论硬件可重构判断'};
             app.EvaluationTable.RowName = {};
             app.EvaluationTable.Layout.Row = 1;
             app.EvaluationTable.Layout.Column = 1;

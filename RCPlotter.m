@@ -11,13 +11,13 @@ classdef RCPlotter
             structural=[];
             if isfield(evaluation,'ContinuousJudgment')
                 structural=evaluation.ContinuousJudgment;
-            elseif isfield(evaluation,'JudgmentModel') && strcmp(evaluation.JudgmentModel,'continuous_origin_interior')
+            elseif isfield(evaluation,'JudgmentModel') && any(strcmp(evaluation.JudgmentModel,{'continuous_origin_interior','hardware_force_torque_hull'}))
                 structural=evaluation;
             end
             if ~isempty(structural)
                 evaluation.IsReconfig=reshape([structural.Invocation.origin_interior],[],1);
-                evaluation.Status=repmat("不可重构：原点不在实际六维包络内部",numel(structural.FaultSets),1);
-                evaluation.Status(evaluation.IsReconfig)="可重构：原点在实际六维包络内部";
+                evaluation.Status=repmat("不可重构：理论力或力矩包络原点裕度为零",numel(structural.FaultSets),1);
+                evaluation.Status(evaluation.IsReconfig)="可重构：理论力和力矩包络原点裕度均为正";
                 % 旧综合分数的指令质量有效性独立处理，不参与可重构判断。
                 if isfield(evaluation,'Score') && isfield(evaluation,'Invocation') && isfield(evaluation.Invocation,'reference_commands_callable')
                     evaluation.Score(~[evaluation.Invocation.reference_commands_callable])=NaN;
@@ -956,7 +956,44 @@ classdef RCPlotter
 %                             'Tag','ActualContinuousEnvelope');
 %                         if isempty(ends), set(handle,'Marker','o'); end
 %                         note='固定比例连续变化：各方向集合取并集；线段间不填面';
-        function plotControlEnvelopeComparison(forceAxes, torqueAxes, ...
+        function plotControlEnvelopeComparison(forceAxes,torqueAxes,params,layoutSet,faultyIndices)
+            if nargin<5, faultyIndices=[]; end
+            if isempty(layoutSet), error('RCPlotter:EmptyLayoutSet','至少需要一个布局。'); end
+            colors=lines(numel(layoutSet)); axesList=[forceAxes,torqueAxes];
+            for ax=axesList, cla(ax); hold(ax,'on'); end
+            notes={};
+            for k=1:numel(layoutSet)
+                p=params; p.alloc_mode='joint_optimization'; p.allocation_strategy='joint_optimization';
+                theory=Reconfig_eval('switch_envelope',p,layoutSet(k).B,faultyIndices,true);
+                actual=Reconfig_eval('switch_envelope',params,layoutSet(k).B,faultyIndices);
+                notes{end+1}=[char(string(layoutSet(k).name)),': ',actual.Note]; %#ok<AGROW>
+                for kind=1:2
+                    ax=axesList(kind); rows=(1:3)+3*(kind-1);
+                    h=RCPlotter.drawContinuousPieces(ax,{unique(theory.Points(:,rows),'rows')}, ...
+                        colors(k,:),[char(string(layoutSet(k).name)),' 理论控制能力']);
+                    h.Tag='TheorySwitchEnvelope';
+                    if isprop(h,'FaceAlpha'), h.FaceAlpha=.10; end
+                    name=[char(string(layoutSet(k).name)),' 实际控制能力'];
+                    if actual.Pending, name=[name,'（待解决，暂用理论包络）']; end
+                    h=RCPlotter.drawContinuousPieces(ax,{unique(actual.Points(:,rows),'rows')}, ...
+                        .7*colors(k,:),name);
+                    h.UserData=struct('Convex',true,'CombinationCount',actual.CombinationCount, ...
+                        'Pending',actual.Pending,'Model',actual.Model);
+                    setappdata(h,'SwitchEnvelopeCapability',actual);
+                end
+            end
+            for kind=1:2
+                ax=axesList(kind); plot3(ax,0,0,0,'ko','MarkerFaceColor','k','HandleVisibility','off');
+                if kind==1, labels={'F_x / N','F_y / N','F_z / N'}; name='力';
+                else, labels={'M_x / (N·m)','M_y / (N·m)','M_z / (N·m)'}; name='力矩'; end
+                xlabel(ax,labels{1}); ylabel(ax,labels{2}); zlabel(ax,labels{3});
+                title(ax,[RCPlotter.faultLabel(faultyIndices),'：',name,'开关组合包络']);
+                subtitle(ax,[{'额定推力组合点凸包；不含脉宽、周期和排程'},notes],'FontSize',9);
+                legend(ax,'show','Location','best'); axis(ax,'equal'); view(ax,3); hold(ax,'off');
+            end
+        end
+
+        function plotControlEnvelopeComparisonLegacy(forceAxes, torqueAxes, ...
                 params, layoutSet, faultyIndices)
         %PLOTCONTROLENVELOPECOMPARISON Compare fault-specific force/torque spaces.
             if nargin < 5 || isempty(faultyIndices)
@@ -1194,7 +1231,7 @@ classdef RCPlotter
         function result = allocationComparisonData(params, layoutSet, faultyThrusters)
         %ALLOCATIONCOMPARISONDATA Compare nominal and faulty six-axis calls.
         %   The original layout comes first; an optional second layout adds
-        %   three comparison columns. FaultRows marks affected complete rows.
+        %   four comparison columns. FaultRows marks affected complete rows.
             if isempty(layoutSet) || numel(layoutSet) > 2 || ...
                     ~isstruct(layoutSet) || ~isfield(layoutSet, 'B') || ...
                     any(arrayfun(@(layout)isempty(layout.B), layoutSet))
@@ -1202,7 +1239,7 @@ classdef RCPlotter
                     '调用策略比较需要原布局及最多一个其他有效布局方案。');
             end
             axisNames = {'X', 'Y', 'Z'};
-            rows = cell(12, 1 + 3 * numel(layoutSet));
+            rows = cell(12, 1 + 4 * numel(layoutSet));
             faultRows = false(12, 1);
             columnNames = {'控制类型'};
             for layoutIndex = 1:numel(layoutSet)
@@ -1218,7 +1255,11 @@ classdef RCPlotter
                 columnNames = [columnNames, ...
                     {['标况下调用（', layoutName, '）'], ...
                      ['故障下调用（', layoutName, '）'], ...
-                     ['调用状态（', layoutName, '）']}]; %#ok<AGROW>
+                     ['调用状态（', layoutName, '）'],['复用状态（', layoutName, '）']}]; %#ok<AGROW>
+            end
+            nominalUse=cell(1,numel(layoutSet)); faultUse=nominalUse;
+            for li=1:numel(layoutSet)
+                nominalUse{li}=false(size(layoutSet(li).B,2),6); faultUse{li}=nominalUse{li};
             end
             rowIndex = 0;
             for isOrbit = [true, false]
@@ -1245,7 +1286,10 @@ classdef RCPlotter
                                 [], axisIndex, direction, isOrbit);
                             [faulty, faultyDetail] = RCPlotter.axisStrategyIndices( ...
                                 params, matrix, layoutFaults, axisIndex, direction, isOrbit);
-                            columns = (2:4) + 3 * (layoutIndex - 1);
+                            columns = (2:4) + 4 * (layoutIndex - 1);
+                            physicalAxis=axisIndex+3*~isOrbit;
+                            nominalUse{layoutIndex}(nominal,physicalAxis)=true;
+                            faultUse{layoutIndex}(faulty,physicalAxis)=true;
                             rows(rowIndex, columns) = { ...
                                 RCPlotter.indexListText(nominal), ...
                                 RCPlotter.indexListText(faulty), ...
@@ -1255,6 +1299,11 @@ classdef RCPlotter
                         end
                     end
                 end
+            end
+            for li=1:numel(layoutSet)
+                text=sprintf('标况最多复用%d个轴，故障最多复用%d个轴', ...
+                    max(sum(nominalUse{li},2)),max(sum(faultUse{li},2)));
+                rows(:,5+4*(li-1))=repmat({text},12,1);
             end
             result = struct('Data', {rows}, 'ColumnNames', {columnNames}, ...
                 'FaultRows', faultRows);
@@ -1283,7 +1332,7 @@ classdef RCPlotter
                 end
             end
             columnNames = {'布局方案', '故障数量', '故障状态', ...
-                '连续包络可重构数', '不可重构数'};
+                '理论硬件可重构数', '不可重构数'};
             data = cell(numel(layoutSet) * numel(faultNumbers), 5);
             rowIndex = 0;
             for layoutIndex = 1:numel(layoutSet)
@@ -1300,11 +1349,11 @@ classdef RCPlotter
                     if faultNumbers(faultIndex) == 0
                         status = '标况';
                     elseif nonreconfigurable == 0
-                        status = '全部工况连续可重构';
+                        status = '全部工况硬件可重构';
                     elseif reconfigurable == 0
-                        status = '全部工况连续不可重构';
+                        status = '全部工况硬件不可重构';
                     else
-                        status = '部分工况连续可重构';
+                        status = '部分工况硬件可重构';
                     end
                     rowIndex = rowIndex + 1;
                     data(rowIndex, :) = {layoutName, faultNumbers(faultIndex), ...
@@ -1354,6 +1403,7 @@ classdef RCPlotter
                 end
             else
                 if isempty(segments), segments=zeros(1,3); end
+                if size(segments,1)>1 && all(isnan(segments(end,:))), segments(end,:)=[]; end
                 handle=plot3(ax,segments(:,1),segments(:,2),segments(:,3), ...
                     'Color',color,'LineWidth',2,'Marker','.', ...
                     'DisplayName',name,'Tag','ActualContinuousEnvelope');
@@ -1432,7 +1482,7 @@ classdef RCPlotter
                 z=evalSet{k};
                 for f=1:numel(faultCases)
                     row=row+1; v=z.Invocation(f); h=z.Hardware(f);
-                    continuous=Reconfig_eval('continuous_capability',params,layoutSet(k).B,faultCases{f});
+                    continuous=Reconfig_eval('switch_envelope',params,layoutSet(k).B,faultCases{f});
                     data(row,:)={char(string(layoutSet(k).name)),RCPlotter.faultLabel(faultCases{f}), ...
                         RCPlotter.policyModeLabel(z.PolicyMode),h.force_capacity,h.torque_capacity,v.force_capacity, ...
                         v.torque_capacity,nnz(v.axis_callable),nnz(v.strict_axis), ...
@@ -2336,6 +2386,76 @@ classdef RCPlotter
 
         function [indices, detail] = axisStrategyIndices(params, matrix, faultyThrusters, ...
                 axisIndex, direction, isOrbit)
+            % 调用表展示结构组选，不用某个测试指令的实际脉宽决定是否显示。
+            mode='synchronous_time_division';
+            if isfield(params,'alloc_mode'), mode=char(string(params.alloc_mode)); end
+            if (strcmpi(mode,'asynchronous_time_division') || strcmpi(mode,'task_book')) && ~isempty(faultyThrusters) && ...
+                    ~(isfield(params,'allocation_strategy') && strcmpi(params.allocation_strategy,'joint_optimization'))
+                faultyThrusters=RCPlotter.validIndices(faultyThrusters,size(matrix,2));
+                row=axisIndex+3*~isOrbit; healthy=setdiff(1:size(matrix,2),faultyThrusters);
+                query=params; query.axis_distribution_only=true;
+                query.query_axis=row; query.query_direction=direction;
+                [~,rule]=Thruster_invocation(zeros(3,1),zeros(3,1),matrix,faultyThrusters,query);
+                indices=rule.thrusters;
+                detail=struct('status','fault_axiswise_pseudoinverse','reconfigured',true);
+                if isempty(indices), detail.status='no_axis_authority'; end
+                return;
+            end
+            joint=strcmpi(mode,'joint_optimization') || ...
+                (isfield(params,'allocation_strategy') && strcmpi(params.allocation_strategy,'joint_optimization'));
+            if joint
+                [indices,detail]=RCPlotter.axisStrategyIndicesLegacy(params,matrix,faultyThrusters,axisIndex,direction,isOrbit);
+                return;
+            end
+            cp=params; cp.continuous_capability_only=true;
+            if any(strcmpi(mode,{'asynchronous_time_division','task_book'}))
+                % 异步标况主份与执行器读取同一同步主份库；不读取待解决包络占位。
+                cp.alloc_mode='synchronous_time_division'; cp.disable_synchronous_tiers=true;
+            end
+            faultyThrusters=RCPlotter.validIndices(faultyThrusters,size(matrix,2));
+            [~,domain]=Thruster_invocation(zeros(3,1),zeros(3,1),matrix,faultyThrusters,cp);
+            indices=[]; detail=struct('status','unreconfigurable_fault','reconfigured',false);
+            if ~domain.table_selection.valid
+                detail.status='table_selection_infeasible';
+                if ~strcmp(domain.table_selection.status,'infeasible')
+                    detail.status='table_selection_undetermined';
+                end
+                return;
+            end
+            row=axisIndex+3*~isOrbit;
+            mask=arrayfun(@(g)g.axis==row && g.direction==direction,domain.groups);
+            groups=domain.groups(mask);
+            if isempty(groups)
+                if ~isempty(faultyThrusters) && isfield(domain.table_selection,'local_fault_replacement') && ...
+                        domain.table_selection.local_fault_replacement && ...
+                        ~domain.table_selection.fault_affected_directions(row,1+(direction>0))
+                    detail.status='no_nominal_primary';
+                end
+                return;
+            end
+            indices=unique([groups.thrusters]);
+            detail.status='nominal_paired_instantaneous_group';
+            if ~isempty(faultyThrusters)
+                [~,nominal]=Thruster_invocation(zeros(3,1),zeros(3,1),matrix,[],cp);
+                mask=arrayfun(@(g)g.axis==row && g.direction==direction,nominal.groups);
+                old=nominal.groups(mask);
+                detail.reconfigured=~isequal(indices,unique([old.thrusters]));
+                if detail.reconfigured
+                    if any(ismember(unique([old.thrusters]),faultyThrusters))
+                        detail.status='fault_paired_backup_group';
+                    else
+                        detail.status='command_paired_backup_group';
+                    end
+                end
+            end
+            if isfield(groups,'priority_tier')
+                if any([groups.priority_tier]==2), detail.status='fault_periodic_zero_moment'; end
+                if any([groups.priority_tier]==3), detail.status='fault_periodic_min_pose'; end
+            end
+        end
+
+        function [indices, detail] = axisStrategyIndicesLegacy(params, matrix, faultyThrusters, ...
+                axisIndex, direction, isOrbit)
             detail = struct('status', 'unknown', 'reconfigured', false);
             forceCommand = zeros(3, 1);
             torqueCommand = zeros(3, 1);
@@ -2407,16 +2527,26 @@ classdef RCPlotter
                     text = '故障主份整组退出，切换成对瞬时备份';
                 case 'fault_even_average_backup'
                     text = '故障主份整组退出，切换完整偶数备份';
-                case 'fault_impulse_margin_backup'
-                    text = '故障主份整组退出，使用冲量裕度备用';
-                case 'impulse_margin_unavailable'
-                    text = '反向控制冲量储备不足，备用组未执行';
+                case 'fault_periodic_zero_moment'
+                    text = '第二层备用：净冲量及平方项抵消（近似模型）';
+                case 'fault_periodic_min_pose'
+                    text = '第三层备用：净冲量抵消，优化残留位姿误差';
+                case 'fault_axiswise_pseudoinverse'
+                    text = '故障后全轴同向效率伪逆分配';
+                case 'async_direct_clipped'
+                    text = '姿控优先逐台直接截取';
                 case 'command_paired_backup_group'
                     text = '切换成对瞬时备用组';
                 case 'command_even_average_backup'
                     text = '切换完整偶数平均备用组';
                 case 'pulse_limited_group'
                     text = '受最小/最大脉宽限制';
+                case 'table_selection_infeasible'
+                    text = '当前候选范围内没有瞬时纯控制调用组';
+                case 'table_selection_undetermined'
+                    text = '联合选组未确定，请检查求解器状态';
+                case 'no_nominal_primary'
+                    text = '标况无主份，该方向保持不可调用';
                 case 'unreconfigurable_fault'
                     text = '该故障下无完整成对瞬时备份';
                 case 'empty'

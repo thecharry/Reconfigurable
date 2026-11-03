@@ -1,7 +1,11 @@
 function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Reconfig_eval(params,Ball,varargin)
-% 默认：当前调用策略的时序验证指标。原硬件评价完整保留在本文件。
+% 默认：组合凸包控制能力＋独立时序评价。原硬件评价完整保留。
 % 兼容原算法：params.evaluation_model='legacy_hardware'；不作为策略可行性证明。
 % 时序积分入口：q=Reconfig_eval('schedule_metrics',M,schedule,params,cmd,faults)。
+    if (ischar(params) || isstring(params)) && strcmp(params,'switch_envelope')
+        Z=Switch_Envelope_Capability(Ball,varargin{:});
+        [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
+    end
     if (ischar(params) || isstring(params)) && strcmp(params,'interference_comparison')
         Z=Interference_Comparison(Ball,varargin{:});
         [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
@@ -23,7 +27,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Reconfig_eval(params,Ball,varargin)
         Z=Pulse_Schedule_Metrics(Ball,varargin{:});
         [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
     end
-    if isfield(params,'evaluation_model') && strcmp(params.evaluation_model,'continuous_judgment')
+    if isfield(params,'evaluation_model') && any(strcmp(params.evaluation_model,{'continuous_judgment','hardware_judgment'}))
         [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment(params,Ball,varargin{:});
         return;
     end
@@ -239,12 +243,6 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
                     end
                     if max_duty > 1e-12
                         capacity = abs(cmd(row_idx)) / max_duty;
-                        % 冲量裕度备用只在当前测试幅值下验证过安全性，
-                        % 不把它外推到满周期，以免高估故障后的实际能力。
-                        if is_group_strategy && strategy.is_impulse_margin_fallback
-                            capacity = min(capacity, abs(cmd(row_idx)));
-                            invocation.uses_impulse_margin_fallback = true;
-                        end
                         invocation.axis_capacity(row_idx, direction_col) = capacity;
                     end
                     if is_group_strategy && isfield(strategy, 'instantaneous_pure')
@@ -412,15 +410,26 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
         quality=max(0,1-err); quality(~valid)=0;
         Jt(f)=mean(quality); Jf(f)=mean(consumption); errors(f)=mean(err);
     end
+    % 控制能力指标改为开关组合凸包裕度；时序验证保留在Invocation中。
+    timingCapacity=Jc1; envelopeCases=cell(count,1);
+    for f=1:count
+        c=Switch_Envelope_Capability(p,Ball,faultsets{f}); envelopeCases{f}=c;
+        Jc1(f,:)=[c.ForceMargin,c.TorqueMargin];
+        Jc2(f,:)=[max(vecnorm(c.Points(:,1:3),2,2)),max(vecnorm(c.Points(:,4:6),2,2))];
+        Jc(f)=min(Jc1(f,:)./[p.F_max,L*p.F_max]);
+    end
     Z=struct('FaultSets',{faultsets},'Jc',Jc1,'JcMax',Jc2,'Jc6',Jc,'Jo',Jo,'Jt',Jt,'Jf',Jf, ...
         'Invocation',Invocation,'Hardware',Hardware,'ReferenceScale',ref, ...
         'ReferenceFraction',fraction,'PolicyMode',p.alloc_mode, ...
-        'CapabilityMeaning','verified single-axis endpoints; not insphere, envelope or global optimum', ...
+        'CapabilityMeaning','switch-combination convex hull force/torque origin margins; timing metrics separate', ...
+        'EnvelopeCases',{envelopeCases},'TimingVerifiedCapacity',timingCapacity, ...
         'PolicyRelativeTolerance',1e-5,'InstantaneousNormalizedTolerance',1e-9, ...
         'Raw',struct('JcForce',Jc1(:,1),'JcTorque',Jc1(:,2),'Jc6',Jc, ...
         'JoAngle',Jo,'JtQuality',Jt,'JtError',errors,'JfPulse',Jf));
     structural=Continuous_Reconfig_Judgment(p,Ball,maxFaults);
-    Z.ContinuousJudgment=structural;
+    Z.ContinuousJudgment=structural; % 历史字段名，现为独立硬件判断。
+    Z.Hardware=structural.Hardware;
+    Z.CapabilityPending=any(cellfun(@(c)c.Pending,envelopeCases));
     entry=struct('key',key,'value',Z);
     if isempty(cache), cache=entry; else, cache(end+1)=entry; end
     if numel(cache)>12, cache=cache(end-11:end); end
@@ -571,7 +580,8 @@ function result=Continuous_Control_Capability(params,Ball,faults)
         'TheoryGenerators',M(:,allocation.healthy),'AxisCapacity',capacity, ...
         'ForceCapacity',min(capacity(1:3,:),[],'all'), ...
         'TorqueCapacity',min(capacity(4:6,:),[],'all'), ...
-        'IncludesTimingLimits',false,'Combination','coupled_sum_with_shared_duty', ...
+        'IncludesTimingLimits',false,'Pending',isfield(allocation,'pending') && allocation.pending, ...
+        'Combination','coupled_sum_with_shared_duty', ...
         'Meaning','multi-axis continuous allocation; shared thruster duty <= 1; exclusive alternative groups');
 end
 
@@ -768,7 +778,7 @@ function result=Interference_Directional_Margin(capability,samples,rows)
     end
 end
 
-function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment(params,Ball,maxFaults,varargin)
+function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment_Legacy(params,Ball,maxFaults,varargin)
 % 原点严格位于六维连续实际能力集合内部；不调用执行器或时序验证。
 % 独立分配集合凸：十二个纯轴方向正能力等价于原点内点。
 % 纯轴绑定组：每个正负方向任选一组，足够小的六轴组合总占空比<=1，
@@ -819,4 +829,95 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment(params,Ball,maxFau
         'Jc',Jc1,'JcMax',Jc2,'Jc6',Jc,'Jo',Jo,'Jt',Jt,'Jf',Jf, ...
         'ReferenceScale',ref,'IncludesTimingLimits',false, ...
         'JudgmentModel','continuous_origin_interior','NormalizedTolerance',1e-8);
+end
+
+
+function capability=Switch_Envelope_Capability(params,Ball,faults,hardwareOnly)
+% 所有点均为额定推力下的0/1开关组合；凸包仅用于几何能力评价。
+    if nargin<3, faults=[]; end
+    if nargin<4, hardwareOnly=false; end
+    n=size(Ball,2);
+    validateattributes(Ball,{'numeric'},{'size',[6,n],'finite'});
+    validateattributes(params.F_max,{'numeric'},{'scalar','positive','finite'});
+    validateattributes(faults,{'numeric'},{'integer','>=',1,'<=',n});
+    faults=unique(faults(:)'); healthy=setdiff(1:n,faults);
+    if n>20, error('SwitchEnvelope:Size','精确开关枚举目前最多支持20台，未使用采样替代。'); end
+    M=params.F_max*Ball;
+    if hardwareOnly
+        bits=dec2bin(0:2^numel(healthy)-1)-'0'; states=false(size(bits,1),n);
+        if ~isempty(healthy), states(:,healthy)=logical(bits); end
+        pending=false;
+        note='理论硬件全部健康推力器开关组合凸包'; mode='hardware';
+    else
+        p=params; p.switch_combination_only=true;
+        [~,model]=Thruster_invocation(zeros(3,1),zeros(3,1),M,faults,p);
+        states=model.states; pending=model.pending; note=model.note; mode=model.mode;
+    end
+    points=double(states)*M';
+    [forceMargin,forceFaces]=Switch_Hull_Margin(points(:,1:3));
+    [torqueMargin,torqueFaces]=Switch_Hull_Margin(points(:,4:6));
+    capability=struct('Model','switch_combination_hull','Mode',mode,'States',states, ...
+        'Points',points,'Faults',faults,'Healthy',healthy,'Pending',pending,'Note',note, ...
+        'ForceMargin',forceMargin,'TorqueMargin',torqueMargin, ...
+        'ForceCapacity',forceMargin,'TorqueCapacity',torqueMargin, ...
+        'ForceFaces',forceFaces,'TorqueFaces',torqueFaces,'IncludesTimingLimits',false, ...
+        'CombinationCount',size(states,1));
+end
+
+function [margin,faces]=Switch_Hull_Margin(points)
+% 精确凸包面距离，满三维且原点严格在内部时距离为正。
+    faces=zeros(0,3); margin=0;
+    scale=max(abs(points),[],'all'); if isempty(scale) || scale==0, return; end
+    normalized=points/scale;
+    if size(points,1)<4 || rank(normalized-mean(normalized,1),1e-10)<3, return; end
+    faces=convhulln(normalized);
+    normals=cross(normalized(faces(:,2),:)-normalized(faces(:,1),:), ...
+        normalized(faces(:,3),:)-normalized(faces(:,1),:),2);
+    bounds=sum(normals.*normalized(faces(:,1),:),2);
+    flip=normals*mean(normalized,1)'>bounds;
+    normals(flip,:)=-normals(flip,:); bounds(flip)=-bounds(flip);
+    lengths=vecnorm(normals,2,2); valid=lengths>1e-14;
+    if ~any(valid), error('SwitchEnvelope:HullUnknown','凸包未产生可靠边界面。'); end
+    margin=max(0,min(bounds(valid)./lengths(valid))*scale);
+    if margin<=1e-9*scale, margin=0; end
+end
+
+function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment(params,Ball,maxFaults,varargin)
+% 历史入口名兼容；当前判断只用理论硬件力/力矩投影凸包的原点裕度。
+% 六维能力仅作补充，不作为本次指定的两个三维包络判据的否决条件。
+    if nargin<3 || isempty(maxFaults), maxFaults=1; end
+    n=size(Ball,2); validateattributes(maxFaults,{'numeric'},{'scalar','integer','>=',0,'<=',n});
+    sets={[]};
+    if maxFaults>0
+        combinations=nchoosek(1:n,maxFaults);
+        sets=[sets;mat2cell(combinations,ones(size(combinations,1),1),maxFaults)];
+    end
+    ref=params.F_max*[ones(3,1);option(params,'evaluation_reference_length',2)*ones(3,1)];
+    count=numel(sets); Jc1=zeros(count,2); Jc2=Jc1; Jc=zeros(count,1); Jo=nan(count,1); Jt=Jo; Jf=Jo;
+    template=struct('axis_callable',false(6,2),'axis_capacity',zeros(6,2), ...
+        'policy_reconfigurable',false,'origin_interior',false,'normalized_neighborhood_bound',0);
+    inv=repmat(template,count,1);
+    hardware=repmat(struct('axis_capacity',zeros(6,2),'force_capacity',0,'torque_capacity',0, ...
+        'reconfigurable',false,'joint_origin_interior',false,'worst_capacity',0),count,1);
+    envelopes=cell(count,1);
+    for f=1:count
+        c=Switch_Envelope_Capability(params,Ball,sets{f},true); envelopes{f}=c;
+        Jc1(f,:)=[c.ForceMargin,c.TorqueMargin];
+        Jc2(f,:)=[max(vecnorm(c.Points(:,1:3),2,2)),max(vecnorm(c.Points(:,4:6),2,2))];
+        H=hardwareAxes(params.F_max*Ball,c.Healthy,ref);
+        hardware(f).axis_capacity=H;
+        hardware(f).force_capacity=c.ForceMargin; hardware(f).torque_capacity=c.TorqueMargin;
+        hardware(f).reconfigurable=all(Jc1(f,:)>0);
+        hardware(f).joint_origin_interior=all(H./ref>1e-8,'all');
+        hardware(f).worst_capacity=min(H./ref,[],'all');
+        inv(f).axis_capacity=H; inv(f).axis_callable=H./ref>1e-8;
+        inv(f).origin_interior=hardware(f).reconfigurable;
+        inv(f).policy_reconfigurable=hardware(f).reconfigurable; % 历史字段，仅兼容UI。
+        Jc(f)=min(H./ref,[],'all')/sqrt(6); % 归一化六维邻域保守下界，非判据。
+        inv(f).normalized_neighborhood_bound=Jc(f);
+    end
+    Z=struct('FaultSets',{sets},'Invocation',inv,'Hardware',hardware,'EnvelopeCases',{envelopes}, ...
+        'Jc',Jc1,'JcMax',Jc2,'Jc6',Jc,'Jo',Jo,'Jt',Jt,'Jf',Jf,'ReferenceScale',ref, ...
+        'IncludesTimingLimits',false,'JudgmentModel','hardware_force_torque_hull', ...
+        'Meaning','force and torque projection origin margins > 0; independent of allocation strategy');
 end

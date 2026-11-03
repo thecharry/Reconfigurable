@@ -93,9 +93,9 @@ function testAllocationColumnsAndWholeRowHighlight(testCase)
     original = app.selectedAllocationLayout();
     strategy = RCPlotter.allocationComparisonData(params, original, 1);
     expectedHeaders = {'控制类型', '标况下调用（原布局）', ...
-        '故障下调用（原布局）', '调用状态（原布局）'};
+        '故障下调用（原布局）', '调用状态（原布局）','复用状态（原布局）'};
     verifyEqual(testCase, strategy.ColumnNames, expectedHeaders);
-    verifySize(testCase, strategy.Data, [12, 4]);
+    verifySize(testCase, strategy.Data, [12, 5]);
     verifyEqual(testCase, string(strategy.Data(:, 1)), ...
         ["轨道控制+X"; "轨道控制-X"; "轨道控制+Y"; "轨道控制-Y"; ...
          "轨道控制+Z"; "轨道控制-Z"; "姿态控制+X"; "姿态控制-X"; ...
@@ -105,11 +105,11 @@ function testAllocationColumnsAndWholeRowHighlight(testCase)
     layouts = app.buildComparisonLayoutSet(app.selectedAllocationLayout());
     strategy = RCPlotter.allocationComparisonData(params, layouts, 1);
     verifyEqual(testCase, strategy.ColumnNames, [expectedHeaders, ...
-        {'标况下调用（测试布局）', '故障下调用（测试布局）', '调用状态（测试布局）'}]);
-    verifySize(testCase, strategy.Data, [12, 7]);
+        {'标况下调用（测试布局）', '故障下调用（测试布局）', '调用状态（测试布局）','复用状态（测试布局）'}]);
+    verifySize(testCase, strategy.Data, [12, 9]);
     expectedFaultRows = false(12, 1);
     for row = 1:12
-        for column = [2, 3, 5, 6]
+        for column = [2, 3, 6, 7]
             ids = str2double(regexp(strategy.Data{row, column}, '\d+', 'match'));
             expectedFaultRows(row) = expectedFaultRows(row) || any(ids == 1);
         end
@@ -134,7 +134,7 @@ function testAllocationColumnsAndWholeRowHighlight(testCase)
 
     nominal = RCPlotter.allocationComparisonData(params, layouts, []);
     verifyEqual(testCase, nominal.Data(:, 2), nominal.Data(:, 3));
-    verifyEqual(testCase, nominal.Data(:, 5), nominal.Data(:, 6));
+    verifyEqual(testCase, nominal.Data(:, 6), nominal.Data(:, 7));
     verifyFalse(testCase, any(nominal.FaultRows));
     app.updateAllocationStrategyTable(nominal);
     verifyFalse(testCase, any(app.AllocationFaultRows));
@@ -147,7 +147,11 @@ function testNoFaultSimulationHasOnlyNominal(testCase)
     assertSimulationCompleted(testCase, app);
     verifyEqual(testCase, app.SimulationLog.ComparisonLabels, {'标况（原布局）'});
     verifySize(testCase, app.SimulationCaseViews, [5, 1]);
-    verifyEqual(testCase, app.SimulationActualVerificationTable.Data(:, 1), {'标况（原布局）'});
+    verifySize(testCase,app.SimulationActualVerificationTable.Data,[3,14]);
+    verifyTrue(testCase,all(cellfun(@(q)isfield(q,'Actual_Interference'),app.SimulationLog.StrategyComparisonLogs)));
+    verifyFalse(testCase,any(cellfun(@(q)isfield(q,'Y'),app.SimulationLog.StrategyComparisonLogs)));
+    verifyEqual(testCase, app.SimulationActualVerificationTable.Data(:, 1), ...
+        {'同步分时复用｜标况（原布局）';'异步分时复用｜标况（原布局）';'联合优化复用｜标况（原布局）'});
     verifyTrue(testCase, all(arrayfun(@(view)view.Rendered, app.SimulationCaseViews(:))));
     for view = 1:5
         verifyEqual(testCase, numel(app.SimulationCaseViews(view, 1).Tab.Parent.Children), 1);
@@ -163,7 +167,9 @@ function testTwoLayoutsAllComparisonViewsAndPhysicalOutputs(testCase)
     labels = {'标况（原布局）', '故障1（原布局）', ...
         '标况（测试布局）', '故障1（测试布局）'};
     verifyEqual(testCase, app.SimulationLog.ComparisonLabels, labels);
-    verifyEqual(testCase, app.SimulationActualVerificationTable.Data(:, 1), labels');
+    verifyEqual(testCase, app.SimulationActualVerificationTable.Data(:, 1), ...
+        app.SimulationLog.StrategyComparisonLabels');
+    verifyEqual(testCase,size(app.SimulationActualVerificationTable.Data,1),3*numel(labels));
     verifySize(testCase, app.SimulationCaseViews, [5, 4]);
     expectedMainTabs = ["状态响应对比", "推力器实际输出对比", ...
         "位置姿态视图对比", "推力器实际脉宽对比", "推力器调用时序对比", "实际干扰对比"];
@@ -226,7 +232,9 @@ function testAllSingleFaultTabsIncludeNominal(testCase)
         1:12, 'UniformOutput', false)];
     verifyEqual(testCase, app.SimulationLog.ComparisonLabels, labels);
     verifySize(testCase, app.SimulationCaseViews, [5, 13]);
-    verifyEqual(testCase, app.SimulationActualVerificationTable.Data(:, 1), labels');
+    verifyEqual(testCase, app.SimulationActualVerificationTable.Data(:, 1), ...
+        app.SimulationLog.StrategyComparisonLabels');
+    verifyEqual(testCase,size(app.SimulationActualVerificationTable.Data,1),3*numel(labels));
     for view = 1:5
         tabTitles = arrayfun(@(v)v.Tab.Title, app.SimulationCaseViews(view, :), ...
             'UniformOutput', false);
@@ -363,5 +371,5 @@ function testJudgmentUsesContinuousInterior(testCase)
     verifyEqual(testCase,a,b);
     verifyTrue(testCase,a(1).PolicyReconfigurable);
     verifyFalse(testCase,a(2).PolicyReconfigurable);
-    verifyTrue(testCase,contains(a(1).Conclusion,'原点在实际六维包络内部'));
+    verifyTrue(testCase,contains(a(1).Conclusion,'理论力和力矩包络原点裕度均为正'));
 end
