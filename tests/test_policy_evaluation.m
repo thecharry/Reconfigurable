@@ -116,12 +116,15 @@ function testSubsetPlotDataPreservesPolicyAndHardware(t)
     verifyEmpty(t,findobj(axesList(1),'Type','bar'));
     verifyEmpty(t,findobj(axesList(1),'Tag','PolicySampleEnvelope'));
     verifyEmpty(t,findobj(axesList(1),'Tag','PolicyVerifiedPoints'));
-    verifyEqual(t,numel(findobj(axesList(1),'Tag','ActualContinuousEnvelope')),1);
-    verifyEqual(t,numel(findobj(axesList(1),'Type','patch')),2);
+    verifyEmpty(t,findobj(axesList(1),'Tag','ActualContinuousEnvelope'));
+    verifyEqual(t,numel(findobj(axesList(1),'Tag','TheorySwitchEnvelope')),1);
+    verifyEqual(t,numel(findobj(axesList(1),'Type','patch')),1);
+    verifyEqual(t,axesList(1).Title.String,'标况：力空间包络');
+    verifyEmpty(t,axesList(1).Subtitle.String);
     verifyEqual(t,axesList(1).View,[-37.5,30]);
     RCPlotter.plotControlEnvelopeComparison(axesList(1),axesList(2),p,layouts,1:12);
     verifyEmpty(t,findobj(axesList(1),'Type','patch'));
-    point=findobj(axesList(1),'Tag','ActualContinuousEnvelope');
+    point=findobj(axesList(1),'Tag','TheorySwitchEnvelope');
     verifyEqual(t,[point.XData(:),point.YData(:),point.ZData(:)],zeros(1,3));
 end
 
@@ -150,9 +153,9 @@ function testContinuousUnionIgnoresTimingAndKeepsFixedRatios(t)
     fig=uifigure('Visible','off'); clean=onCleanup(@()delete(fig)); %#ok<NASGU>
     grid=uigridlayout(fig,[1,2]); ax=[uiaxes(grid),uiaxes(grid)];
     RCPlotter.plotControlEnvelopeComparison(ax(1),ax(2),p,struct('name','固定组','B',B),[]);
-    actual=findobj(ax(1),'Tag','ActualContinuousEnvelope');
+    actual=findobj(ax(1),'Tag','TheorySwitchEnvelope');
     verifyEqual(t,actual.Type,'patch');
-    verifyEqual(t,numel(findobj(ax(1),'Type','patch')),2);
+    verifyEqual(t,numel(findobj(ax(1),'Type','patch')),1);
     vertices=actual.Vertices;
     verifyLessThan(t,min(vecnorm(vertices-[20,20,20],2,2)),1e-7);
     verifyLessThan(t,min(vecnorm(vertices-[-20,-20,-20],2,2)),1e-7);
@@ -358,57 +361,36 @@ function testHistoricalNominalThreeAxisTableIsVisibleDespiteMinimumPulse(t)
     verifyEqual(t,unique(str2double(used)),1:12);
 end
 
-function testOriginalLayoutThreeAxisTableAndReferenceComparison(t)
-    folder=t.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
+function testOriginalLayoutCallingTableRemainsUnchanged(t)
     root=fileparts(fileparts(mfilename('fullpath')));
-    old=fileread(fullfile(root,'recovery','before_joint_coverage_20261013','Thruster_invocation.m'));
-    old=strrep(old,'Thruster_invocation','Thruster_invocationReference');
-    file=fullfile(folder.Folder,'Thruster_invocationReference.m');
-    fid=fopen(file,'w','n','UTF-8'); cleaner=onCleanup(@()fclose(fid));
-    fprintf(fid,'%s',old); clear cleaner;
-    t.applyFixture(matlab.unittest.fixtures.PathFixture(folder.Folder));
-    % Read the original layout directly, avoiding Get_params' unrelated full evaluation.
     src=fileread(fullfile(root,'Get_params.m'));
     first=strfind(src,'        r = zeros(3, 12);');
     last=strfind(src,'        B_all = zeros(6, 12);');
     eval(src(first(1):last(1)-1));
-    B=[d;cross(r,d)]; p=t.TestData.p; cp=p; cp.continuous_capability_only=true;
+    B=[d;cross(r,d)]; cp=t.TestData.p; cp.continuous_capability_only=true;
     [~,domain]=Thruster_invocation(zeros(3,1),zeros(3,1),10*B,[],cp);
     verifyTrue(t,domain.table_selection.valid);
     verifyTrue(t,domain.table_selection.complete_directions);
     verifyEqual(t,domain.table_selection.nominal_axis_limit,inf);
-    changed=0; oldCount=0; newCount=0;
+    expected={[1,2],[3,4];[2,4],[1,3];[5,6,7,8],[9,10,11,12]; ...
+        [6,8,9,11],[5,7,10,12];[7,9],[5,11];[2,3],[1,4]};
     for ax=1:6
-        for direction=[-1,1]
-            command=zeros(6,1); command(ax)=direction;
-            [~,reference]=Thruster_invocationReference(command(1:3),command(4:6),10*B,[],p);
-            strategy=reference.axis_strategy{1+(ax>3),1+mod(ax-1,3)};
-            g=domain.groups(arrayfun(@(g)g.axis==ax && g.direction==direction,domain.groups));
-            different=~isequal(g.thrusters,strategy.thrusters);
-            changed=changed+different;
-            oldCount=oldCount+numel(strategy.thrusters); newCount=newCount+numel(g.thrusters);
-            fprintf('Original axis %d sign %+d: before %s; after %s\n', ...
-                ax,direction,mat2str(strategy.thrusters),mat2str(g.thrusters));
-            other=setdiff(1:6,ax); verifyLessThanOrEqual(t,norm(g.endpoint(other)),1e-8);
+        for dc=1:2
+            g=domain.groups(arrayfun(@(g)g.axis==ax && g.direction==2*dc-3,domain.groups));
+            verifyEqual(t,g.thrusters,expected{ax,dc});
+            verifyLessThanOrEqual(t,norm(g.endpoint(setdiff(1:6,ax))),1e-8);
         end
     end
-    verifyEqual(t,newCount,oldCount);
-    fprintf('Original comparison: %d changed directions, total members %d -> %d\n',changed,oldCount,newCount);
 end
 
-function testImportedLayoutsAreNotBlockedByCoverageOrReuse(t)
-    names={'Optim_data_20250101_010101_unknown.mat', ...
-        'Optim_data_20260603_150553_3jztlq.mat','Optim_data_20260603_161805_2jzm.mat'};
-    expected=[12,2,12]; p=t.TestData.p; p.continuous_capability_only=true;
-    for i=1:numel(names)
-        data=load(names{i}); d=data.B_opt(1:3,:); d=d./vecnorm(d); B=[d;cross(data.r_opt,d)];
-        [~,domain]=Thruster_invocation(zeros(3,1),zeros(3,1),10*B,[],p);
-        verifyTrue(t,domain.table_selection.valid);
-        verifyEqual(t,numel(domain.groups),expected(i));
-        verifyEqual(t,domain.table_selection.nominal_axis_limit,inf);
-        if i==1, verifyEqual(t,domain.table_selection.uncovered_thrusters,1:4); end
-        if i==3, verifyGreaterThan(t,max(domain.table_selection.axis_reuse_count),3); end
-    end
+function testPartialSyntheticLayoutDoesNotForceCoverage(t)
+    p=struct('T',.4,'t_min',.02,'continuous_capability_only',true);
+    M=zeros(6,4); M(4,:)=[1,1,-1,-1];
+    [~,domain]=Thruster_invocation(zeros(3,1),zeros(3,1),M,[],p);
+    verifyTrue(t,domain.table_selection.valid);
+    verifyEqual(t,numel(domain.groups),2);
+    verifyEqual(t,domain.table_selection.nominal_axis_limit,inf);
+    verifyTrue(t,all([domain.groups.axis]==4));
 end
 
 function testSyncThirdTierFixedRatioAndPosePrediction(t)
@@ -487,23 +469,20 @@ function testSyncThirdTierOptimizesPoseAcrossGroupsAndRatios(t)
     verifyEqual(t,info2.axis_strategy{1,1}.predicted_pose_error,.25*s.predicted_pose_error,'AbsTol',1e-8);
 end
 
-function testSyncImportedMissingPrimaryNotCreatedByFault(t)
-    data=load('Optim_data_20260603_150553_3jztlq.mat');
-    v=data.B_opt(1:3,:); v=v./vecnorm(v); M=10*[v;cross(data.r_opt,v)];
+function testSyncMissingPrimaryNotCreatedByFault(t)
+    M=zeros(6,4); M(4,:)=[1,1,-1,-1];
     p=struct('T',.4,'t_min',.02,'m',3700,'J',diag([10000,6000,13000]));
     for ax=1:2
         f=zeros(3,1); f(ax)=3;
         [before,~]=Thruster_invocation(f,zeros(3,1),M,[],p);
         [after,info]=Thruster_invocation(f,zeros(3,1),M,1,p);
-        verifyEqual(t,before,zeros(12,1)); verifyEqual(t,after,before);
+        verifyEqual(t,before,zeros(4,1)); verifyEqual(t,after,before);
         verifyEmpty(t,info.axis_strategy{1,ax}.thrusters);
         verifyEqual(t,info.axis_strategy{1,ax}.status,'no_nominal_primary');
         verifyFalse(t,any(info.table_selection.fault_affected_directions(ax,:)));
     end
     p.continuous_capability_only=true;
-    [~,before]=Thruster_invocation(zeros(3,1),zeros(3,1),M,[],p);
     [~,after]=Thruster_invocation(zeros(3,1),zeros(3,1),M,1,p);
-    verifyEqual(t,numel(before.groups),2); verifyEqual(t,numel(after.groups),2);
     verifyTrue(t,all([after.groups.axis]==4));
 end
 
@@ -717,4 +696,22 @@ function testForceHullMarginUsesFacesNotWeakestAxis(t)
     p.F_max=4; d=Reconfig_eval(p,B,0);
     verifyEqual(t,d.Jc,2*c.Jc,'AbsTol',1e-8);
     verifyTrue(t,c.Hardware.reconfigurable); verifyFalse(t,c.Hardware.joint_origin_interior);
+end
+
+function testHardwareMetricsAndNormalizationIgnorePolicyAndTiming(t)
+    B=[eye(6),-eye(6)]; p=struct('Num',12,'F_max',10);
+    layouts(1)=struct('name','基准布局','B',B);
+    layouts(2)=struct('name','对照布局','B',B/2);
+    a=RCPlotter.hardwareMetricComparisonData(p,layouts,{[],1});
+    verifyEqual(t,a.MetricValues(:,:,1),[1,.5;0,0],'AbsTol',1e-10);
+    verifyEqual(t,a.MetricValues(:,:,2),ones(2,2),'AbsTol',1e-10);
+    verifyEqual(t,a.Evaluations{1}.Jo,[pi/2;pi/2],'AbsTol',1e-10);
+    verifyEqual(t,a.Evaluations{1}.Jc,[10,10;0,10],'AbsTol',1e-10);
+    for mode={'synchronous_time_division','asynchronous_time_division','joint_optimization'}
+        p.alloc_mode=mode{1}; p.T=.001; p.t_min=10;
+        b=RCPlotter.hardwareMetricComparisonData(p,layouts,{[],1});
+        verifyEqual(t,b,a);
+    end
+    verifyFalse(t,isfield(a.Evaluations{1},'Score'));
+    verifyFalse(t,isfield(a.Evaluations{1},'Invocation'));
 end

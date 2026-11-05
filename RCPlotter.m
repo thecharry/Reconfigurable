@@ -870,7 +870,7 @@ classdef RCPlotter
                 options = struct();
             end
             RCPlotter.validateAxes(ax);
-            metricNames = {'时序验证能力 J_c', '硬件向量夹角代理 J_o', ...
+            metricNames = {'控制能力 J_c', '可诊断性 J_o', ...
                 '参考指令跟踪 J_t', '完成同任务的耗量 J_f'};
             if metricIndex < 1 || metricIndex > numel(metricNames)
                 error('RCPlotter:InvalidMetric', '评价指标索引必须为1至4。');
@@ -956,6 +956,7 @@ classdef RCPlotter
 %                             'Tag','ActualContinuousEnvelope');
 %                         if isempty(ends), set(handle,'Marker','o'); end
 %                         note='固定比例连续变化：各方向集合取并集；线段间不填面';
+%{
         function plotControlEnvelopeComparison(forceAxes,torqueAxes,params,layoutSet,faultyIndices)
             if nargin<5, faultyIndices=[]; end
             if isempty(layoutSet), error('RCPlotter:EmptyLayoutSet','至少需要一个布局。'); end
@@ -989,6 +990,34 @@ classdef RCPlotter
                 xlabel(ax,labels{1}); ylabel(ax,labels{2}); zlabel(ax,labels{3});
                 title(ax,[RCPlotter.faultLabel(faultyIndices),'：',name,'开关组合包络']);
                 subtitle(ax,[{'额定推力组合点凸包；不含脉宽、周期和排程'},notes],'FontSize',9);
+                legend(ax,'show','Location','best'); axis(ax,'equal'); view(ax,3); hold(ax,'off');
+            end
+        end
+
+%}
+        function plotControlEnvelopeComparison(forceAxes,torqueAxes,params,layoutSet,faultyIndices)
+            if nargin<5, faultyIndices=[]; end
+            if isempty(layoutSet), error('RCPlotter:EmptyLayoutSet','At least one layout is required.'); end
+            colors=lines(numel(layoutSet)); axesList=[forceAxes,torqueAxes];
+            for ax=axesList, cla(ax,'reset'); hold(ax,'on'); end
+            for k=1:numel(layoutSet)
+                theory=Reconfig_eval('switch_envelope',params,layoutSet(k).B,faultyIndices,true);
+                for kind=1:2
+                    rows=(1:3)+3*(kind-1);
+                    h=RCPlotter.drawContinuousPieces(axesList(kind),{unique(theory.Points(:,rows),'rows')}, ...
+                        colors(k,:),[char(string(layoutSet(k).name)),'控制能力']);
+                    h.Tag='TheorySwitchEnvelope';
+                    h.UserData=struct('Convex',true,'CombinationCount',theory.CombinationCount,'Model',theory.Model);
+                    setappdata(h,'SwitchEnvelopeCapability',theory);
+                end
+            end
+            for kind=1:2
+                ax=axesList(kind); plot3(ax,0,0,0,'ko','MarkerFaceColor','k','HandleVisibility','off');
+                if kind==1, labels={'F_x / N','F_y / N','F_z / N'}; name='力';
+                else, labels={'M_x / (N·m)','M_y / (N·m)','M_z / (N·m)'}; name='力矩'; end
+                xlabel(ax,labels{1}); ylabel(ax,labels{2}); zlabel(ax,labels{3});
+                title(ax,[RCPlotter.faultLabel(faultyIndices),'：',name,'空间包络']);
+                subtitle(ax,'');
                 legend(ax,'show','Location','best'); axis(ax,'equal'); view(ax,3); hold(ax,'off');
             end
         end
@@ -1154,6 +1183,31 @@ classdef RCPlotter
                 selected.LayoutNames, selected.Normalized(:, 4), ...
                 [conditionText, '：归一化能量利用评价（越大越好）'], ...
                 '归一化 J_f', true);
+        end
+
+        function comparison=hardwareMetricComparisonData(params,layoutSet,faultCases)
+        % Structural metrics only: no allocation table, timing, tracking or score.
+            count=numel(faultCases); layoutCount=numel(layoutSet);
+            evaluations=cell(layoutCount,1); values=zeros(count,layoutCount,2);
+            raw=zeros(count,layoutCount,3); labels=cell(1,count);
+            for k=1:layoutCount
+                jc=zeros(count,2); jo=zeros(count,1);
+                for f=1:count
+                    c=Reconfig_eval('hardware_metrics',params,layoutSet(k).B,faultCases{f});
+                    jc(f,:)=[c.ForceMargin,c.TorqueMargin]; jo(f)=c.Jo;
+                    labels{f}=RCPlotter.faultLabel(faultCases{f});
+                end
+                raw(:,k,1:2)=reshape(jc,count,1,2); raw(:,k,3)=jo;
+                evaluations{k}=struct('FaultSets',{faultCases},'Jc',jc,'Jo',jo);
+            end
+            forceRef=max(raw(:,:,1),[],'all'); torqueRef=max(raw(:,:,2),[],'all');
+            angleRef=max(raw(:,:,3),[],'all');
+            values(:,:,1)=min(raw(:,:,1)/max(forceRef,eps),raw(:,:,2)/max(torqueRef,eps));
+            values(:,:,2)=raw(:,:,3)/max(angleRef,eps);
+            for k=1:layoutCount, evaluations{k}.MetricRaw=reshape(values(:,k,:),count,2); end
+            comparison=struct('MetricValues',values,'FaultLabels',{labels}, ...
+                'LayoutNames',{arrayfun(@(x)char(string(x.name)),layoutSet,'UniformOutput',false)}, ...
+                'Evaluations',{evaluations});
         end
 
         function comparison = metricComparisonData(params, layoutSet, faultNumber, exactFaultSet)
@@ -1332,7 +1386,7 @@ classdef RCPlotter
                 end
             end
             columnNames = {'布局方案', '故障数量', '故障状态', ...
-                '理论硬件可重构数', '不可重构数'};
+                '可重构数', '不可重构数'};
             data = cell(numel(layoutSet) * numel(faultNumbers), 5);
             rowIndex = 0;
             for layoutIndex = 1:numel(layoutSet)
@@ -1349,11 +1403,11 @@ classdef RCPlotter
                     if faultNumbers(faultIndex) == 0
                         status = '标况';
                     elseif nonreconfigurable == 0
-                        status = '全部工况硬件可重构';
+                        status = '全部工况可重构';
                     elseif reconfigurable == 0
-                        status = '全部工况硬件不可重构';
+                        status = '全部工况不可重构';
                     else
-                        status = '部分工况硬件可重构';
+                        status = '部分工况可重构';
                     end
                     rowIndex = rowIndex + 1;
                     data(rowIndex, :) = {layoutName, faultNumbers(faultIndex), ...

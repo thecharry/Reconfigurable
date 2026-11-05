@@ -1,276 +1,216 @@
-function tests = test_full12_optimizer
-% 验证范围处理、未找到解的输出契约及MATLAB到联合求解器的连接。
-    tests = functiontests(localfunctions);
+function tests=test_full12_optimizer
+% 遗传算法恢复后的接口、数据与安装约束回归。
+    tests=functiontests(localfunctions);
 end
-
-function setupOnce(testCase)
-% 测试运行器可能切换到tests目录，明确将项目主目录加入本次测试路径。
-    testCase.applyFixture(matlab.unittest.fixtures.PathFixture(fileparts(fileparts(mfilename('fullpath')))));
+function setupOnce(t)
+    t.applyFixture(matlab.unittest.fixtures.PathFixture(fileparts(fileparts(mfilename('fullpath')))));
 end
-
-function testInvalidBounds(testCase)
-    p = struct('Num',12,'F_max',10);
-    cfg = struct('solver','native','position_a_range',[0.7,0.8],'save_result',false);
-    verifyError(testCase,@()Optim_Algorithm(p,cfg),'RCDesigner:EmptyOptimizationRange');
-end
-
-function testInitialLayoutMustBeInsideAllTwelveBounds(testCase)
-    p = struct('Num',12,'F_max',10);
-    cfg = struct('solver','native','initial_x',ones(1,12),'save_result',false);
-    verifyError(testCase,@()Optim_Algorithm(p,cfg),'RCDesigner:InvalidInitialLayout');
-end
-
-function testNonzeroCapacityMustExceedNumericalTolerance(testCase)
-% 不允许利用纯控制容差把几乎零能力的组算作有效控制。
-    p = struct('Num',12,'F_max',10);
-    cfg = struct('solver','native','min_axis_capacity',1e-10,'save_result',false);
-    verifyError(testCase,@()Optim_Algorithm(p,cfg),'RCDesigner:CapacityBelowTolerance');
-end
-
-function testNoSolutionIsNotReturnedAsLayout(testCase)
-    p = struct('Num',12,'F_max',10);
-    cfg = struct('solver','native','start_count',1,'max_iterations',1,'max_time',10,'save_result',false);
-    result = Optim_Algorithm(p,cfg);
-    verifyFalse(testCase,result.feasible);
-    verifyFalse(testCase,result.global_certified);
-    verifyEmpty(testCase,result.B_opt);
-    verifyEqual(testCase,result.output_file,"");
-    verifySize(testCase,result.diagnostic_x,[1,12]);
-    verifyEqual(testCase,result.group_count,1485);
-    verifyEqual(testCase,result.search_goal,"first_feasible");
-    verifyTrue(testCase,isnan(result.fval));
-    verifyLessThanOrEqual(testCase,result.fixed_group_calls,1);
-    verifyEqual(testCase,numel(result.diagnostic_missing),156-result.best_coverage);
-    verifyEqual(testCase,result.best_coverage_candidate.x,result.best_coverage_x);
-    for missing = result.diagnostic_missing
-        verifyEqual(testCase,mod(numel(missing.closest_group),2),0);
-        verifyLessThanOrEqual(testCase,numel(missing.closest_group),6);
-        verifyFalse(testCase,ismember(missing.fault,missing.closest_group));
-        labels = ["-Fx","+Fx","-Fy","+Fy","-Fz","+Fz","-Mx","+Mx","-My","+My","-Mz","+Mz"];
-        signs = [-1,-1,1,1;1,-1,1,-1;1,-1,1,-1;1,1,1,1;-1,1,1,-1;1,-1,-1,1];
-        members = reshape(ismember(1:12,missing.closest_group),4,3);
-        verifyTrue(testCase,any(signs(ceil(find(labels==missing.axis)/2),:)*members ~= 0));
+function testRealGeneticAlgorithmResultAndHardwareObjective(t)
+    assumeTrue(t,exist('ga','file')==2);
+    folder=t.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
+    p=struct('Num',4,'F_max',2,'T',.001,'t_min',100,'alloc_mode','joint_optimization');
+    cfg=struct('population_size',4,'max_generations',1,'save_result',true, ...
+        'output_dir',folder.Folder,'y_max',.4,'z_max',.4);
+    r=Optim_Algorithm(p,cfg);
+    verifyEqual(t,r.source,"ga"); verifyTrue(t,r.feasible);
+    verifyEqual(t,r.margin_method,"analytic_generator_support");
+    verifySize(t,r.B_opt,[6,4]); verifySize(t,r.r_opt,[3,4]);
+    verifyEqual(t,r.B_opt(4:6,:),cross(r.r_opt,r.B_opt(1:3,:),1),'AbsTol',1e-10);
+    verifyEqual(t,r.fval,-sum(r.hardware_margins(:).^2),'AbsTol',1e-8);
+    verifyFalse(t,r.hardware_reconfigurable_all_cases);
+    verifyTrue(t,isfile(r.output_file));
+    data=load(r.output_file); verifyEqual(t,data.B_opt,r.B_opt); verifyEqual(t,data.saved.source,"ga");
+    for i=1:3
+        for j=i+1:4, verifyGreaterThanOrEqual(t,norm(r.r_opt(:,i)-r.r_opt(:,j)),1e-6-1e-8); end
     end
 end
 
-function testSearchRecordIsNotAnOptimizedLayoutFile(testCase)
-% 搜索失败的文件单独命名，保存内容仍明确标记为不可用布局。
-    folder = testCase.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
-    p = struct('Num',12,'F_max',10);
-    cfg = struct('solver','native','start_count',1,'max_iterations',1,'max_time',10,'output_dir',folder.Folder);
-    result = Optim_Algorithm(p,cfg);
-    verifyFalse(testCase,result.feasible);
-    [~,name] = fileparts(result.output_file);
-    verifyTrue(testCase,startsWith(name,'Optim_search_'));
-    record = load(result.output_file);
-    verifyEmpty(testCase,record.B_opt);
-    verifySize(testCase,record.candidate_B,[6,12]);
-    verifySize(testCase,record.candidate_r,[3,12]);
-    verifyEqual(testCase,record.saved.output_file,result.output_file);
-    verifyFalse(testCase,record.saved.feasible);
-    verifyTrue(testCase,isfile(result.diagnostic_file));
-    report = fileread(result.diagnostic_file);
-    verifyTrue(testCase,contains(report,'最高覆盖='));
-    verifyTrue(testCase,contains(report,'故障='));
-    verifyTrue(testCase,contains(report,'非零能力判据='));
-    verifyTrue(testCase,contains(report,'不构成整个连续空间无解'));
-    cfg.resume_file = result.output_file;
-    cfg.seed = 19;
-    cfg.start_count = 3;
-    cfg.save_result = false;
-    resumed = Optim_Algorithm(p,cfg);
-    expected = reshape(sortrows(reshape(result.resume_candidates(1,:),4,3)')',1,12);
-    verifyEqual(testCase,resumed.initial_points(1,:),expected);
-    verifyEqual(testCase,resumed.constraints.seed,19);
-end
-
-function testHighCoverageSeedSurvivesLocalSearch(testCase)
-% 按新6台上限重新枚举基线；旧152项数字不能直接沿用。
-    seed = [0,0,0,pi/8,.15,0,3*pi/2,pi/8,.15,0,pi/2,pi/8];
-    cfg = struct('solver','native','initial_x',seed,'start_count',1,'max_iterations',8,'max_time',10,'save_result',false);
-    result = Optim_Algorithm(struct('Num',12,'F_max',10),cfg);
-    modules = reshape(seed,4,3);
-    A = zeros(6,12);
-    for m = 1:3
-        y = modules(1,m); z = modules(2,m); alpha = modules(3,m); beta = modules(4,m);
-        r = [2,2,-2,-2;y,-y,y,-y;z,-z,z,-z];
-        d = [-cos(beta)*[1,1,-1,-1];sin(beta)*cos(alpha)*[1,-1,1,-1];sin(beta)*sin(alpha)*[1,-1,1,-1]];
-        A(:,4*(m-1)+(1:4)) = [d;cross(r,d,1)/2];
-    end
-    groups = zeros(12,0);
-    for n = [2,4,6]
-        ids = nchoosek(1:12,n);
-        g = zeros(12,size(ids,1));
-        for i = 1:size(ids,1)
-            g(ids(i,:),i) = 1;
+function testAnalyticMarginsMatchIndependentSwitchHullForEveryFault(t)
+    stream=RandStream('mt19937ar','Seed',7421);
+    p=struct('F_max',10);
+    for sample=1:8
+        r=randn(stream,3,12); d=randn(stream,3,12); d=d./vecnorm(d);
+        if mod(sample,2)==0
+            % 同时覆盖原点严格在内部的中心对称包络。
+            d(:,7:12)=-d(:,1:6); r(:,7:12)=r(:,1:6);
         end
-        groups = [groups,g]; %#ok<AGROW>
-    end
-    W = A*groups; covered = 0;
-    for fault = 0:12
-        healthy = true(1,size(groups,2));
-        if fault > 0
-            healthy = groups(fault,:) == 0;
-        end
-        for axis = 1:6
-            pure = max(abs(W(setdiff(1:6,axis),:)),[],1) <= 1e-9;
-            for sign = [-1,1]
-                covered = covered+any(healthy & pure & sign*W(axis,:) >= 1e-5-1e-9);
-            end
+        B=[d;cross(r,d,1)];
+        for fault=0:12
+            faults=[]; if fault>0, faults=fault; end
+            actual=Reconfig_eval('hardware_margin',p,B,faults);
+            healthy=setdiff(1:12,faults);
+            G=p.F_max*B(:,healthy);
+            verifyEqual(t,actual.ForceMargin,referenceHullMargin(G(1:3,:)),'AbsTol',1e-8);
+            verifyEqual(t,actual.TorqueMargin,referenceHullMargin(G(4:6,:)),'AbsTol',1e-8);
+            verifyFalse(t,isfield(actual,'Points'));
+            verifyFalse(t,isfield(actual,'States'));
         end
     end
-    verifyGreaterThanOrEqual(testCase,result.best_coverage,covered);
-    verifyEqual(testCase,result.constraints.min_axis_capacity,1e-5);
-    verifyFalse(testCase,result.feasible);
-    verifyEmpty(testCase,result.B_opt);
 end
 
-function testHistoricalLayoutsAreReadBack(testCase)
-% 真实历史布局按位置/方向回读，不能直接将旧版五变量当作十二变量。
-    root = fileparts(fileparts(mfilename('fullpath')));
-    assumeTrue(testCase,isfile(fullfile(root,'Optim_data_20260904_161814_topology.mat')));
-    cfg = struct('solver','native','start_count',2,'max_iterations',1,'max_time',10,'save_result',false);
-    result = Optim_Algorithm(struct('Num',12,'F_max',10),cfg);
-    verifyTrue(testCase,any(contains(result.history_sources,'20260904_161814')));
-    verifyGreaterThan(testCase,result.best_coverage,0);
+function testAnalyticMarginsHandleDegeneracyAndOriginBoundary(t)
+    p=struct('F_max',2);
+    matrices={zeros(3,4),[eye(3),zeros(3,1)], ...
+        [1,-1,0,0;0,0,1,-1;0,0,0,0], ...
+        [eye(3),-eye(3),zeros(3,1),[1;0;0]], ...
+        [eye(3),-eye(3),[1;1e-11;0]]};
+    for k=1:numel(matrices)
+        G=matrices{k}; B=[G;G];
+        a=Reconfig_eval('hardware_margin',p,B,[]);
+        verifyEqual(t,a.ForceMargin,referenceHullMargin(2*G),'AbsTol',1e-8);
+        b=Reconfig_eval('hardware_margin',p,B,1:size(B,2));
+        verifyEqual(t,[b.ForceMargin,b.TorqueMargin],[0,0]);
+    end
+    B=[eye(3),-eye(3)]; B=[B;B];
+    a=Reconfig_eval('hardware_margin',p,B,[]);
+    p.F_max=6; b=Reconfig_eval('hardware_margin',p,B,[]);
+    verifyEqual(t,[a.ForceMargin,a.TorqueMargin],[2,2],'AbsTol',1e-10);
+    verifyEqual(t,b.ForceMargin,3*a.ForceMargin,'AbsTol',1e-10);
 end
 
-function testRejectGroupsLargerThanSix(testCase)
-    verifyError(testCase,@()Optim_Algorithm(struct('Num',12,'F_max',10),struct('max_group_size',8)),'RCDesigner:InvalidSearchConfig');
+function margin=referenceHullMargin(G)
+% 独立旧算法仅作为测试基准，生产优化不再使用该路径。
+    bits=dec2bin(0:2^size(G,2)-1)-'0'; points=bits*G'; margin=0;
+    scale=max(abs(points),[],'all');
+    if isempty(scale) || scale==0, return; end
+    P=points/scale;
+    if rank(P-mean(P,1),1e-10)<3, return; end
+    faces=convhulln(P);
+    normals=cross(P(faces(:,2),:)-P(faces(:,1),:),P(faces(:,3),:)-P(faces(:,1),:),2);
+    bounds=sum(normals.*P(faces(:,1),:),2);
+    flip=normals*mean(P,1)'>bounds;
+    bounds(flip)=-bounds(flip);
+    lengths=vecnorm(normals,2,2); valid=lengths>1e-14;
+    margin=max(0,min(bounds(valid)./lengths(valid))*scale);
+    if margin<=1e-9*scale, margin=0; end
+end
+function testTwelveThrusterGAHasNoStrictSearchDependencies(t)
+    assumeTrue(t,exist('ga','file')==2);
+    p=struct('Num',12,'F_max',1);
+    cfg=struct('population_size',4,'max_generations',1,'save_result',false);
+    r=Optim_Algorithm(p,cfg);
+    verifySize(t,r.B_opt,[6,12]); verifySize(t,r.hardware_margins,[13,2]);
+    verifyFalse(t,isfield(r,'boundary_only'));
+    verifyEqual(t,r.optimization_variable_count,12);
+    verifySize(t,r.integer_opt,[1,12]);
+    verifyEqual(t,r.integer_encoding,"y_z_alpha_beta");
+    verifyEqual(t,size(unique(round(r.r_opt'/.001),'rows'),1),12);
+    verifyEqual(t,r.output_file,""); verifyFalse(t,isfield(r,'solver_evidence'));
+    verifyTrue(t,all(isfinite(r.hardware_margins(:))));
+    verifyEqual(t,r.integer_opt,round(r.integer_opt));
+    verifyLessThan(t,max(abs(r.r_opt(:)/.001-round(r.r_opt(:)/.001))),1e-8);
+    angles=rad2deg(reshape(r.x_opt,4,[])');
+    verifyLessThan(t,max(abs(angles(:,3:4)-round(angles(:,3:4))),[],'all'),1e-8);
+    verifyEqual(t,rad2deg(r.constraints.alpha_range),[0,359],'AbsTol',1e-10);
+end
+function testInvalidSettingsAreNotReplacedByOldData(t)
+    p=struct('Num',12,'F_max',10);
+    verifyError(t,@()Optim_Algorithm(p,struct('population_size',3)),'MATLAB:notGreaterEqual');
+    verifyError(t,@()Optim_Algorithm(p,struct('angle_step_deg',7)),'RCDesigner:IncompatibleAngleStep');
+    verifyError(t,@()Optim_Algorithm(p,struct('position_step_mm',3)),'RCDesigner:IncompatibleFaceStep');
 end
 
-function testInvalidStageBudget(testCase)
-    cfg = struct('fixed_direction_fraction',2,'save_result',false);
-    verifyError(testCase,@()Optim_Algorithm(struct('Num',12,'F_max',10),cfg),'RCDesigner:InvalidSearchConfig');
+function testCustomGridSnapsBoundsInwardAndKeepsExactAngles(t)
+    p=struct('Num',4,'F_max',1);
+    cfg=struct('population_size',4,'max_generations',1,'save_result',false, ...
+        'position_step_mm',2.5,'angle_step_deg',.5,'y_max',.601,'z_max',.603);
+    r=Optim_Algorithm(p,cfg);
+    verifyLessThan(t,max(abs(r.r_opt(:)/.0025-round(r.r_opt(:)/.0025))),1e-8);
+    x=reshape(r.x_opt,4,[])';
+    verifyLessThan(t,max(abs(rad2deg(x(:,3:4))/.5-round(rad2deg(x(:,3:4))/.5)),[],'all'),1e-8);
+    verifyEqual(t,r.constraints.position_a_range,[0,.6],'AbsTol',1e-12);
+    verifyEqual(t,r.constraints.position_b_range,[-.6025,.6025],'AbsTol',1e-12);
 end
 
-function testJointSolverInfeasibilityEvidence(testCase)
-    p = struct('Num',12,'F_max',10);
-    cfg = struct('solver','scip','beta_range',[0,0],'max_time',10,'save_result',false);
-    result = Optim_Algorithm(p,cfg);
-    verifyFalse(testCase,result.feasible);
-    verifyEqual(testCase,result.status,"infeasible_for_capacity");
-    verifyEqual(testCase,string(result.solver_evidence.status),"infeasible");
-    verifyEmpty(testCase,result.B_opt);
-    verifyEqual(testCase,string(result.solver_evidence.search_goal),"first_feasible");
-    verifyTrue(testCase,isfield(result.solver_evidence,'raw_log'));
+function testFullSurfaceIncludesInteriorAndRejectsInsufficientGrid(t)
+    p=struct('Num',4,'F_max',1);
+    % 单模块的三个维度裕度均为0，故可用内部初始个体验证其未被投影到边界。
+    d=[-1;1;1]/sqrt(3); r=[2,.2,.1]';
+    p.B_all=repmat([d;cross(r,d)],1,4); p.r_all=repmat(r,1,4);
+    cfg=struct('population_size',4,'max_generations',1,'save_result',false, ...
+        'position_step_mm',2.5,'y_max',.601,'z_max',.6025);
+    result=Optim_Algorithm(p,cfg);
+    verifyEqual(t,result.x_opt(1:2),[.2,.1],'AbsTol',1e-12);
+    cfg.y_max=0; cfg.z_max=0;
+    verifyError(t,@()Optim_Algorithm(p,cfg),'RCDesigner:InsufficientInstallationSites');
 end
 
-function testMissingSolverProducesActionableDiagnostic(testCase)
-% 环境异常应返回错误状态和完整堆栈，不能当成数学不可行。
-    folder = testCase.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
-    cfg = struct('solver','scip','python_executable',fullfile(folder.Folder,'missing_python'),'save_result',false);
-    result = Optim_Algorithm(struct('Num',12,'F_max',10),cfg);
-    verifyEqual(testCase,result.status,"solver_error");
-    verifyEqual(testCase,result.error.identifier,"RCDesigner:MissingJointSolver");
-    verifyTrue(testCase,contains(result.diagnostic_text,'完整调用堆栈'));
-    verifyFalse(testCase,result.feasible);
-    verifyEmpty(testCase,result.B_opt);
+function testStagnationReexploresAndHonorsTotalGenerationBudget(t)
+    % 单四台模块的力/力矩投影均不足三维，目标恒为0，确定触发停滞。
+    p=struct('Num',4,'F_max',1);
+    cfg=struct('population_size',12,'max_generations',12,'stall_generations',2,'save_result',false);
+    r=Optim_Algorithm(p,cfg);
+    verifyGreaterThan(t,r.restart_count,0);
+    verifyEqual(t,r.output.generations,12);
+    verifyEqual(t,r.exitflag,0);
+    verifyEqual(t,sum([r.segment_history.Generations]),12);
+    verifyEqual(t,numel(r.segment_history),r.restart_count+1);
+    verifyEqual(t,r.fval,0,'AbsTol',1e-12);
+    verifyTrue(t,all(diff(r.generation_history(:,1))==1));
+    verifyEqual(t,r.generation_history(:,1),(0:12)');
+    verifyTrue(t,all(diff(r.generation_history(:,2))<=0));
+    verifyTrue(t,all([r.restart_history.RetainedCount]==6));
+    verifyTrue(t,all([r.restart_history.RandomCount]>0));
+    verifyTrue(t,all([r.restart_history.PerturbedCount]>0));
+    verifyEqual(t,r.output.restart_count,r.restart_count);
 end
 
-function testTimeBudgetDoesNotBecomeInfeasibility(testCase)
-    cfg = struct('solver','native','max_time',1e-6,'save_result',false);
-    result = Optim_Algorithm(struct('Num',12,'F_max',10),cfg);
-    verifyEqual(testCase,result.status,"time_limit");
-    verifyFalse(testCase,result.global_certified);
-    verifyEqual(testCase,result.starts_attempted,0);
-    verifyEmpty(testCase,result.resume_candidates);
+function testRestartKeepsFeasibleBestWithSpacingAndAngle(t)
+    p=struct('Num',4,'F_max',1);
+    cfg=struct('population_size',8,'max_generations',8,'stall_generations',2, ...
+        'min_install_distance',1.1,'min_install_angle_deg',5,'save_result',false);
+    r=Optim_Algorithm(p,cfg);
+    verifyGreaterThan(t,r.restart_count,0);
+    verifyEqual(t,r.output.generations,8);
+    verifyEqual(t,r.fval,-sum(r.hardware_margins(:).^2),'AbsTol',1e-8);
+    for i=1:3
+        for j=i+1:4
+            verifyGreaterThanOrEqual(t,norm(r.r_opt(:,i)-r.r_opt(:,j)),1.1-1e-10);
+            verifyLessThanOrEqual(t,dot(r.B_opt(1:3,i),r.B_opt(1:3,j)),cosd(5)+1e-10);
+        end
+    end
 end
 
-function testDefaultDecompositionAndMatResume(testCase)
-    folder = testCase.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
-    seed = [.2,0,0,pi/4,.6,-.2,pi/2,pi/4,.6,.2,3*pi/2,pi/4];
-    cfg = struct('initial_x',seed,'start_count',1,'max_time',3,'master_time',1,'geometry_time',1,'output_dir',folder.Folder);
-    p = struct('Num',12,'F_max',10);
-    first = Optim_Algorithm(p,cfg);
-    verifyEqual(testCase,first.constraints.solver,"decomposed");
-    verifyFalse(testCase,first.feasible);
-    verifyEmpty(testCase,first.B_opt);
-    verifyEqual(testCase,first.fixed_group_calls,0);
-    verifyEqual(testCase,string(first.solver_evidence.method),"topology_linear_certificates_v1");
-    verifyGreaterThan(testCase,numel(first.solver_evidence.search_state.conflicts),0);
-    verifyTrue(testCase,isfile(first.conflict_file));
-    proofFile = jsondecode(fileread(first.conflict_file));
-    verifyEqual(testCase,numel(proofFile.conflicts),numel(first.solver_evidence.search_state.conflicts));
-    cfg.resume_file = first.output_file;
-    cfg.max_time = 2;
-    second = Optim_Algorithm(p,cfg);
-    verifyEqual(testCase,string(second.solver_evidence.resume_note),"resumed_topologies");
-    verifyGreaterThanOrEqual(testCase,numel(second.solver_evidence.search_state.conflicts),numel(first.solver_evidence.search_state.conflicts));
-    verifyGreaterThanOrEqual(testCase,second.solver_evidence.search_state.master_calls,first.solver_evidence.search_state.master_calls);
-    verifyFalse(testCase,second.global_certified);
-    verifyTrue(testCase,contains(second.diagnostic_text,'可复核冲突'));
+function testTwelveThrusterRestartPreservesBestObjectiveAndReportsProgress(t)
+    p=struct('Num',12,'F_max',10); events={};
+    cfg=struct('population_size',12,'max_generations',10,'stall_generations',2, ...
+        'function_tolerance',1,'save_result',false,'progress_callback',@capture);
+    r=Optim_Algorithm(p,cfg);
+    verifyGreaterThan(t,r.restart_count,0);
+    verifyLessThan(t,r.fval,0);
+    verifyEqual(t,r.output.generations,10);
+    verifyEqual(t,r.fval,-sum(r.hardware_margins(:).^2),'AbsTol',1e-8);
+    verifyEqual(t,r.fval,min([r.segment_history.Best]),'AbsTol',1e-8);
+    history=r.generation_history(:,2);
+    verifyTrue(t,all(diff(history(isfinite(history)))<=0));
+    isRestart=cellfun(@(e)strcmp(e.Stage,'restart'),events);
+    verifyEqual(t,nnz(isRestart),r.restart_count);
+    verifyEqual(t,events{end}.Generation,10);
+    verifyEqual(t,size(unique(round(r.r_opt'/.001),'rows'),1),12);
+    function capture(info)
+        events{end+1}=info;
+    end
 end
 
-function testStrictInvocationUsesCapacityBeforeSmallestGroup(testCase)
-    matrix = zeros(6,6);
-    matrix(1,:) = [2e-6,2e-6,5e-6,5e-6,5e-6,5e-6];
-    matrix(2:4,3:6) = [1,1,-1,-1;1,-1,1,-1;1,-1,-1,1];
-    params = struct('t_min',0,'T',.4);
-    params.strict_group_contract = struct('row_reference',ones(6,1),'pure_tolerance',1e-9, ...
-        'min_axis_capacity',1e-5,'max_group_size',6);
-    [~,info] = Thruster_invocation([2e-6;0;0],zeros(3,1),matrix,[],params);
-    group = info.axis_strategy{1,1}.thrusters;
-    verifyEqual(testCase,numel(group),4);
-    verifyGreaterThanOrEqual(testCase,sum(matrix(1,group)),1e-5-1e-9);
-    params.strict_group_contract.min_axis_capacity = 2e-6;
-    [~,info] = Thruster_invocation([2e-6;0;0],zeros(3,1),matrix,[],params);
-    verifyEqual(testCase,numel(info.axis_strategy{1,1}.thrusters),2);
+function testZeroSpacingUsesExactGridRatherThanMicrometreThreshold(t)
+    p=struct('Num',4,'F_max',1);
+    cfg=struct('population_size',4,'max_generations',1,'save_result',false, ...
+        'position_step_mm',.0001,'y_max',2e-7,'z_max',2e-7);
+    r=Optim_Algorithm(p,cfg);
+    verifyGreaterThan(t,norm(r.r_opt(:,1)-r.r_opt(:,2)),0);
+    verifyLessThan(t,norm(r.r_opt(:,1)-r.r_opt(:,2)),1e-6);
+    verifyEqual(t,size(unique(round(r.r_opt'/1e-7),'rows'),1),4);
 end
 
-function testDefaultStructuralZeroDirectionIsRejected(testCase)
-    p = struct('Num',12,'F_max',10);
-    cfg = struct('alpha_range',[0,0],'max_time',5,'start_count',1,'save_result',false);
-    result = Optim_Algorithm(p,cfg);
-    verifyEqual(testCase,string(result.solver_evidence.infeasibility_proof.axis),"Fz");
-    verifyEqual(testCase,result.status,"proven_infeasible_for_bounds");
-    verifyFalse(testCase,result.feasible);
-    verifyEmpty(testCase,result.B_opt);
-    verifyEqual(testCase,result.solver_evidence.master_calls,0);
-end
-
-function testLayeredDiagnosticReportsProofWithoutReturningLayout(testCase)
-    folder = testCase.applyFixture(matlab.unittest.fixtures.TemporaryFolderFixture);
-    cfg = struct('alpha_range',[0,0],'max_time',5,'output_dir',folder.Folder);
-    r = Diagnose_Layout_Feasibility(struct('Num',12,'F_max',10),cfg);
-    verifyEqual(testCase,r.status,"diagnostic_unsat_verified");
-    verifyTrue(testCase,r.original_problem_infeasibility_verified);
-    verifyFalse(testCase,r.feasible);
-    verifyFalse(testCase,r.global_certified);
-    verifyEmpty(testCase,r.B_opt);
-    verifyTrue(testCase,isfile(r.output_file));
-    verifyTrue(testCase,isfile(r.solver_evidence.diagnostic_report_file));
-    record=load(r.output_file);
-    verifyEmpty(testCase,record.B_opt);
-    verifyEqual(testCase,record.saved.search_goal,"necessary_conditions_only");
-end
-
-function testLayeredDiagnosticUnknownRemainsUnknown(testCase)
-    cfg = struct('max_time',2,'diagnostic_stage_time',.5,'diagnostic_compare',false, ...
-        'diagnostic_rlimit',1,'save_result',false);
-    r = Diagnose_Layout_Feasibility(struct('Num',12,'F_max',10),cfg);
-    verifyEqual(testCase,r.status,"diagnostic_unknown");
-    verifyFalse(testCase,r.original_problem_infeasibility_verified);
-    verifyFalse(testCase,r.feasible);
-    verifyEmpty(testCase,r.B_opt);
-    verifyEqual(testCase,r.output_file,"");
-    verifyEqual(testCase,numel(r.solver_evidence.layers),2);
-end
-
-function testLayeredDiagnosticResumesRealVerifiedForceWitness(testCase)
-    root=fileparts(fileparts(mfilename('fullpath')));
-    previous=fullfile(root,'analysis','layered_240s_20260910','diagnosis.json');
-    assumeTrue(testCase,isfile(previous));
-    cfg=struct('max_time',2,'diagnostic_stage_time',.5,'diagnostic_compare',false, ...
-        'diagnostic_rlimit',1,'save_result',false,'resume_file',previous);
-    r=Diagnose_Layout_Feasibility(struct('Num',12,'F_max',10),cfg);
-    verifyEqual(testCase,string(r.solver_evidence.resume_note),"resumed_verified_layers");
-    layers=r.solver_evidence.layers;
-    if iscell(layers), first=layers{1}; else, first=layers(1); end
-    verifyEqual(testCase,string(first.status),"sat_verified");
-    verifyEqual(testCase,first.verification.checked_requirements,78);
-    verifyEmpty(testCase,first.runs);
-    verifyFalse(testCase,r.feasible);
-    verifyEmpty(testCase,r.B_opt);
-    verifyEqual(testCase,r.status,"diagnostic_unknown");
+function testPositiveEngineeringSpacingAndAngleRemainEnforced(t)
+    p=struct('Num',4,'F_max',1);
+    cfg=struct('population_size',4,'max_generations',1,'save_result',false, ...
+        'min_install_distance',1.1,'min_install_angle_deg',5);
+    r=Optim_Algorithm(p,cfg);
+    for i=1:3
+        for j=i+1:4
+            verifyGreaterThanOrEqual(t,norm(r.r_opt(:,i)-r.r_opt(:,j)),1.1-1e-10);
+            verifyLessThanOrEqual(t,dot(r.B_opt(1:3,i),r.B_opt(1:3,j)),cosd(5)+1e-10);
+        end
+    end
 end

@@ -1,25 +1,11 @@
-%% 主程序
+%% 原布局闭环仿真入口（不依赖历史优化数据）
 clear; clc; close all;
-params = Get_params();
-% 加载两种优化布局结果
-data_1 = load('Optim_data_20260603_161805_2jzm.mat', 'B_opt', 'r_opt');
-% data_2 = load('Optim_data_20260603_150553_3jztlq.mat', 'B_opt', 'r_opt');
-data_2 = load('Optim_data_20260614_154028.mat', 'B_opt', 'r_opt');
-B_opt = data_2.B_opt;
-r_opt = data_2.r_opt;
-layout_set = struct('name', {'原布局', '方案一', '方案二'}, ...
-                    'B', {params.B_all, data_1.B_opt, data_2.B_opt}, ...
-                    'r', {params.r_all, data_1.r_opt, data_2.r_opt});
-% 闭环仿真
-% for i = 1:params.Num
-        params.true_faults = [];
-        params.alloc_mode = 'synchronous_time_division';% 默认同步分时复用策略
-        sim_cfg_override = struct('faulty_time', (0.2 + 0.6 * rand) * 2000);
-        log_orig = Closedloop_sim(params,params.B_all,sim_cfg_override);
-        log_opt1 = Closedloop_sim(params,data_1.B_opt,sim_cfg_override);
-        log_opt2 = Closedloop_sim(params,data_2.B_opt,sim_cfg_override);
-        log_orig.B_all = params.B_all;
-        log_opt1.B_opt = data_1.B_opt;
-        log_opt2.B_opt = data_2.B_opt;
-        Plot_results(log_orig, log_opt1, log_opt2, params, B_opt, r_opt, layout_set);
-% end
+params=Get_params();
+params.true_faults=[];
+params.alloc_mode='synchronous_time_division';
+sim_cfg_override=struct('faulty_time',1000);
+log_orig=Closedloop_sim(params,params.B_all,sim_cfg_override);
+log_orig.B_all=params.B_all;
+layout_set=struct('name','原布局','B',params.B_all,'r',params.r_all);
+Plot_results(log_orig,[],[],params,[],[],layout_set);
+% 新的遗传算法布局可在软件中导入、判断及仿真比较，不再固定加载旧结果。

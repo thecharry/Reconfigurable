@@ -2,6 +2,19 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Reconfig_eval(params,Ball,varargin)
 % 默认：组合凸包控制能力＋独立时序评价。原硬件评价完整保留。
 % 兼容原算法：params.evaluation_model='legacy_hardware'；不作为策略可行性证明。
 % 时序积分入口：q=Reconfig_eval('schedule_metrics',M,schedule,params,cmd,faults)。
+    if (ischar(params) || isstring(params)) && strcmp(params,'hardware_metrics')
+        Z=Hardware_Analytic_Capability(Ball,varargin{:});
+        L=option(Ball,'evaluation_reference_length',2);
+        validateattributes(L,{'numeric'},{'scalar','positive','finite'});
+        matrix=varargin{1};
+        Z.Jo=columnAngle(matrix(:,Z.Healthy)./[ones(3,1);L*ones(3,1)]);
+        [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
+    end
+    % 仅计算理论硬件三维裕度；不枚举开关点、不构造多面体。
+    if (ischar(params) || isstring(params)) && strcmp(params,'hardware_margin')
+        Z=Hardware_Analytic_Capability(Ball,varargin{:});
+        [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
+    end
     if (ischar(params) || isstring(params)) && strcmp(params,'switch_envelope')
         Z=Switch_Envelope_Capability(Ball,varargin{:});
         [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
@@ -832,6 +845,42 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment_Legacy(params,Ball
 end
 
 
+function capability=Hardware_Analytic_Capability(params,Ball,faults)
+    if nargin<3, faults=[]; end
+    n=size(Ball,2);
+    validateattributes(Ball,{'numeric'},{'size',[6,n],'finite'});
+    validateattributes(params.F_max,{'numeric'},{'scalar','positive','finite'});
+    validateattributes(faults,{'numeric'},{'integer','>=',1,'<=',n});
+    faults=unique(faults(:)'); healthy=setdiff(1:n,faults);
+    M=params.F_max*Ball(:,healthy);
+    capability=struct('ForceMargin',Analytic_Zonotope_Margin(M(1:3,:)), ...
+        'TorqueMargin',Analytic_Zonotope_Margin(M(4:6,:)), ...
+        'Faults',faults,'Healthy',healthy,'IncludesTimingLimits',false, ...
+        'Method','analytic_generator_support');
+end
+
+function margin=Analytic_Zonotope_Margin(G)
+% Z=sum_i [0,g_i]。所有三维边界法向来自两条非平行生成向量的叉积。
+% 使用正负支撑距离，故故障后Z的中心偏离原点时仍适用。
+    margin=0;
+    if size(G,2)<3, return; end
+    scale=max([sum(max(G,0),2);sum(max(-G,0),2)]);
+    if isempty(scale) || scale==0, return; end
+    G=G/scale;
+    if rank(G,1e-10)<3, return; end
+    lengths=vecnorm(G); valid=lengths>0;
+    directions=G(:,valid)./lengths(valid);
+    pairs=nchoosek(1:size(directions,2),2);
+    normals=cross(directions(:,pairs(:,1)),directions(:,pairs(:,2)),1);
+    lengths=vecnorm(normals); valid=lengths>1e-12;
+    normals=normals(:,valid)./lengths(valid);
+    if isempty(normals), return; end
+    projections=normals'*G;
+    distances=[sum(max(projections,0),2);sum(max(-projections,0),2)];
+    margin=max(0,min(distances))*scale;
+    if margin<=1e-9*scale, margin=0; end
+end
+
 function capability=Switch_Envelope_Capability(params,Ball,faults,hardwareOnly)
 % 所有点均为额定推力下的0/1开关组合；凸包仅用于几何能力评价。
     if nargin<3, faults=[]; end
@@ -854,8 +903,14 @@ function capability=Switch_Envelope_Capability(params,Ball,faults,hardwareOnly)
         states=model.states; pending=model.pending; note=model.note; mode=model.mode;
     end
     points=double(states)*M';
-    [forceMargin,forceFaces]=Switch_Hull_Margin(points(:,1:3));
-    [torqueMargin,torqueFaces]=Switch_Hull_Margin(points(:,4:6));
+    if hardwareOnly
+        % 此入口仍提供绘图点和三角面；优化仅调用hardware_margin。
+        [forceMargin,forceFaces]=Switch_Hull_Margin(points(:,1:3),M(1:3,healthy));
+        [torqueMargin,torqueFaces]=Switch_Hull_Margin(points(:,4:6),M(4:6,healthy));
+    else
+        [forceMargin,forceFaces]=Switch_Hull_Margin(points(:,1:3));
+        [torqueMargin,torqueFaces]=Switch_Hull_Margin(points(:,4:6));
+    end
     capability=struct('Model','switch_combination_hull','Mode',mode,'States',states, ...
         'Points',points,'Faults',faults,'Healthy',healthy,'Pending',pending,'Note',note, ...
         'ForceMargin',forceMargin,'TorqueMargin',torqueMargin, ...
@@ -864,13 +919,16 @@ function capability=Switch_Envelope_Capability(params,Ball,faults,hardwareOnly)
         'CombinationCount',size(states,1));
 end
 
-function [margin,faces]=Switch_Hull_Margin(points)
+function [margin,faces]=Switch_Hull_Margin(points,generators)
 % 精确凸包面距离，满三维且原点严格在内部时距离为正。
     faces=zeros(0,3); margin=0;
     scale=max(abs(points),[],'all'); if isempty(scale) || scale==0, return; end
     normalized=points/scale;
     if size(points,1)<4 || rank(normalized-mean(normalized,1),1e-10)<3, return; end
     faces=convhulln(normalized);
+    if nargin>1
+        margin=Analytic_Zonotope_Margin(generators); return;
+    end
     normals=cross(normalized(faces(:,2),:)-normalized(faces(:,1),:), ...
         normalized(faces(:,3),:)-normalized(faces(:,1),:),2);
     bounds=sum(normals.*normalized(faces(:,1),:),2);
