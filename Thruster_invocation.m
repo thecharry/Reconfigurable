@@ -1,25 +1,5 @@
-%% 最简主份/单故障备份推力器调用策略
-% 为六维控制指令生成最简主备调用组、同步时序及完整诊断信息。
-% 旧口径保留：连续分配视图不再使用时序样本凸包。
-%     if strcmpi(reuse_mode, 'asynchronous_time_division') || strcmpi(reuse_mode, 'task_book')
-% 旧口径保留：连续分配视图不再使用时序样本凸包。
-%     min_duty = params.t_min / params.T;
 function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, faulty_thrusters, params)
-    % Matrix_sub(:,i) 为第 i 台推力器满占空比产生的六维控制效率：
-    %   Matrix_sub = [F_x; F_y; F_z; M_x; M_y; M_z].
-    %
-    % 当前规则：按方向选择纯控制组；覆盖和物理轴复用仅统计，不作硬约束。
-    % 以下为原最简主备策略说明，保留供对照：
-    % 策略只有两层：
-    % 1) 标况：为每个正负轴向选取能够瞬时保持纯力/纯力矩的最少
-    %    完整偶数推力器组；
-    % 2) 单故障：故障命中主份时，当前完整主份组整体退出，改用健康
-    %    的完整偶数备用组，绝不由主份残余成员继续喷气。
-    %
-    % 健康推力器允许在新的完整备用组中复用；永久关停某一固定搭档
-    % 会破坏当前布局部分轴向的单故障重构能力。候选组必须满足
-    %   B_S u = d*s_k*e_k, u>0,
-    % 因而目标轴之外的五维控制量接近零，从调用层抑制姿轨耦合。
+    % 按指定调用策略将控制指令分配为推力器脉宽。
 
     N = size(Matrix_sub, 2);
     if size(Matrix_sub, 1) ~= 6
@@ -32,7 +12,6 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     faulty_thrusters = faulty_thrusters(:)';
     faulty_thrusters = unique(faulty_thrusters(faulty_thrusters >= 1 & faulty_thrusters <= N));
 
-    % 同一入口保留软件中的三种调用方式，避免再由多个 .m 文件转发。
     reuse_mode = 'synchronous_time_division';
     allocation_mode = 'primary_backup';
     if isfield(params, 'alloc_mode') && ~isempty(params.alloc_mode)
@@ -41,7 +20,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     if isfield(params, 'allocation_strategy') && ~isempty(params.allocation_strategy)
         allocation_mode = char(string(params.allocation_strategy));
     end
-    % 连续能力只读取分配规则，不进入脉宽、周期或调度执行层。
+
+    catalog_only=isfield(params,'strict_group_catalog_only') && params.strict_group_catalog_only;
     capability_only = (isfield(params,'continuous_capability_only') && params.continuous_capability_only) || ...
         (isfield(params,'strategy_model_only') && params.strategy_model_only);
     if isfield(params,'axis_distribution_only') && params.axis_distribution_only
@@ -49,7 +29,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         Prop_Final=[]; info=struct('thrusters',members,'unit_duty',ratio);
         return;
     end
-    % 组合包络唯一策略入口：分析模块不再自行保存调用组规则。
+
     if isfield(params,'switch_combination_only') && params.switch_combination_only
         if N>20, error('SwitchEnvelope:Size','精确开关枚举最多支持20台。'); end
         Prop_Final=[]; healthy=setdiff(1:N,faulty_thrusters);
@@ -61,7 +41,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             note='待解决：暂以全部健康推力器开关组合包络代替策略包络';
         else
             cp=params; cp.switch_combination_only=false; cp.continuous_capability_only=true;
-            cp.T=1; cp.t_min=0; % 组合模型不依赖外部周期/最小脉宽。
+            cp.T=1; cp.t_min=0;
             [~,domain]=Thruster_invocation(zeros(3,1),zeros(3,1),Matrix_sub,faulty_thrusters,cp);
             masks=uint32(0); weights=uint32(2.^(0:N-1));
             for row=1:6
@@ -70,7 +50,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 for gi=1:numel(groups)
                     mask=sum(weights(groups(gi).thrusters),'native');
                     compatible=masks(bitand(masks,mask)==0);
-                    next=[next;bitor(compatible(:),mask)]; %#ok<AGROW>
+                    next=[next;bitor(compatible(:),mask)];
                 end
                 masks=unique(next(:));
             end
@@ -83,8 +63,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             'model','switch_combination_hull');
         return;
     end
-    % 剩余能力专用接口：异步故障执行是逐轴伪逆后逐台直接截取，
-    % 不能用旧纯组库或独立硬件能力代替。只评价一个新增反向轴指令。
+
     if isfield(params,'idle_axis_reserve_only') && params.idle_axis_reserve_only
         if ~any(strcmpi(reuse_mode,{'asynchronous_time_division','task_book'})) || ...
                 strcmpi(allocation_mode,'joint_optimization') || isempty(faulty_thrusters)
@@ -94,7 +73,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         info=Async_Idle_Axis_Reserve();
         return;
     end
-    if capability_only && any(strcmpi(reuse_mode,{'asynchronous_time_division','task_book'})) && ...
+    if ~catalog_only && capability_only && any(strcmpi(reuse_mode,{'asynchronous_time_division','task_book'})) && ...
             ~strcmpi(allocation_mode,'joint_optimization')
         Prop_Final=[];
         info=struct('mode',reuse_mode,'allocation_domain','independent_continuous', ...
@@ -102,23 +81,21 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             'note','待解决：策略能力暂用全部健康推力器组合');
         return;
     end
-    if capability_only && (strcmpi(reuse_mode,'joint_optimization') || strcmpi(allocation_mode,'joint_optimization'))
+    if ~catalog_only && capability_only && (strcmpi(reuse_mode,'joint_optimization') || strcmpi(allocation_mode,'joint_optimization'))
         Prop_Final = [];
-        info = struct('mode',reuse_mode,'allocation_domain','independent_continuous', ...
-            'healthy',setdiff(1:N,faulty_thrusters),'groups',[]);
+        info = Hybrid_Allocation_Domain();
         return;
     end
-    if strcmpi(reuse_mode, 'joint_optimization') || strcmpi(allocation_mode, 'joint_optimization')
-        [Prop_Final, info] = Joint_Optimization();
+    if ~catalog_only && (strcmpi(reuse_mode, 'joint_optimization') || strcmpi(allocation_mode, 'joint_optimization'))
+        [Prop_Final, info] = Hybrid_Fixed_Joint();
         return;
     end
-    % 原分支保留：if strcmpi(reuse_mode, 'asynchronous_time_division') || strcmpi(reuse_mode, 'task_book')
-    if ~capability_only && (strcmpi(reuse_mode, 'asynchronous_time_division') || strcmpi(reuse_mode, 'task_book'))
+
+    if ~catalog_only && ~capability_only && (strcmpi(reuse_mode, 'asynchronous_time_division') || strcmpi(reuse_mode, 'task_book'))
         [Prop_Final, info] = Asynchronous_Reuse();
         return;
     end
 
-    % 原执行口径：min_duty = params.t_min / params.T;
     if capability_only
         min_duty = 0;
     else
@@ -126,11 +103,11 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     end
     row_scale = max(abs(Matrix_sub), [], 2);
     row_scale(row_scale < 1e-12) = 1;
-    % 瞬时纯控制组及周期平均备用均枚举健康推力器中的2/4/6台。
-    config.max_strict_group_size = min(N, 6); % 每个轴向最多使用6台推力器。
+
+    config.max_strict_group_size = min(N, 6);
     config.max_periodic_group_size = min(N, 6);
-    config.candidate_limit = inf; % 联合选组不得截掉覆盖/复用约束所需候选。
-    config.nominal_axis_limit = inf; % 仅统计复用，不设置硬上限。
+    config.candidate_limit = inf;
+    config.nominal_axis_limit = inf;
     config.selection_time_limit = 30;
     config.debug_selection = isfield(params,'debug_selection') && params.debug_selection;
     config.fit_tol = 1e-8;
@@ -142,12 +119,13 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     config.instantaneous_tol = config.fit_tol;
     config.periodic_candidate_limit = 512;
     config.row_scale = row_scale;
-    config.three_tier = strcmpi(reuse_mode,'synchronous_time_division') && ...
-        ~(isfield(params,'disable_synchronous_tiers') && params.disable_synchronous_tiers);
-    config.pose_scale=[ones(3,1);deg2rad(ones(3,1))]; % 1m/1deg，优化归一化尺度。
+    config.hybrid_fixed_only=isfield(params,'hybrid_fixed_only') && params.hybrid_fixed_only;
+    config.three_tier = config.hybrid_fixed_only || (strcmpi(reuse_mode,'synchronous_time_division') && ...
+        ~(isfield(params,'disable_synchronous_tiers') && params.disable_synchronous_tiers));
+    config.pose_scale=[ones(3,1);deg2rad(ones(3,1))];
     if isfield(params,'fallback_pose_scale'), config.pose_scale=params.fallback_pose_scale(:); end
     validateattributes(config.pose_scale,{'numeric'},{'size',[6,1],'positive','finite'});
-    config.mass=3700; config.inertia=diag([10000,6000,13000]); % 与 Get_params 缺省一致。
+    config.mass=3700; config.inertia=diag([10000,6000,13000]);
     if isfield(params,'m'), config.mass=params.m; end
     if isfield(params,'J'), config.inertia=params.J; end
     validateattributes(config.mass,{'numeric'},{'scalar','positive','finite'});
@@ -160,7 +138,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     config.periodic_solver_iterations=250;
     config.periodic_solver_starts=4;
     config.periodic_model='constant_B_small_angle_common_start';
-    % 优化布局的严格验收契约：统一物理归一化、纯组容差及能力门槛。
+
     config.strict_group_contract = [];
     if isfield(params,'strict_group_contract') && ~isempty(params.strict_group_contract)
         contract = params.strict_group_contract;
@@ -174,51 +152,52 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         config.strict_group_contract = contract;
         config.max_strict_group_size = min(N,contract.max_group_size);
     end
-    % 候选调用组：记录能够完成某一带符号轴向控制的推力器组合及其性质。
+
+    if catalog_only
+        Prop_Final=[];info=Strict_Group_Catalog();return;
+    end
+
     candidate_template = struct( ...
-        'group', [], ... % 组内推力器编号。
-        'unit_duty', [], ... % 使归一化目标轴控制量等于 1 时，各成员的占空比。
-        'group_size', inf, ... % 该候选组包含的推力器台数。
-        'coupling_norm', inf, ... % 非目标五个轴上的归一化残余耦合量。
-        'pulse_sum_unit', inf, ... % 单位目标控制量所需的组内占空比总和。
-        'max_duty_unit', inf, ... % 单位目标控制量时组内最大的单台占空比。
-        'pair_count', inf, ... % 组内可构成的推力器对数量，仅作诊断记录。
-        'instantaneous_pure', false, ... % 同步喷气的每个阶段是否都只产生目标轴控制量。
-        'instantaneous_mode_count', 0, ... % 同步喷气过程中保持纯控制的阶段数量。
-        'is_impulse_margin_fallback', false, ... % 兼容旧数据字段，恒为false。
+        'group', [], ...
+        'unit_duty', [], ...
+        'group_size', inf, ...
+        'coupling_norm', inf, ...
+        'pulse_sum_unit', inf, ...
+        'max_duty_unit', inf, ...
+        'pair_count', inf, ...
+        'instantaneous_pure', false, ...
+        'instantaneous_mode_count', 0, ...
+        'is_impulse_margin_fallback', false, ...
         'priority_tier',1,'square_residual',0,'pose_coefficient',zeros(6,1), ...
         'pose_score',0,'optimization_status','instantaneous_verified');
 
-    % 轴向调用策略：记录某一个力轴或力矩轴在当前周期的实际调用结果。
     strategy_template = struct( ...
-        'row_idx', 0, ... % 六维控制矩阵的行号：1~3 为力，4~6 为力矩。
-        'command', 0, ... % 该轴的期望控制量。
-        'thrusters', [], ... % 当前实际选中的推力器编号。
-        'nominal_thrusters', [], ... % 无故障主份调用组的推力器编号。
-        'blocked_thrusters', [], ... % 当前已故障、不可调用的推力器编号。
-        'duty', [], ... % 缩放前该组各成员的期望占空比。
-        'applied_duty', [], ... % 经最小脉宽和周期容量处理后的实际占空比。
-        'applied_scale', 1, ... % 实际占空比相对期望占空比的组统一缩放比例。
-        'coupling_norm', NaN, ... % 当前调用组在非目标轴上的归一化耦合量。
-        'desired_residual', NaN, ... % 当前轴实际控制量相对期望控制量的误差。
-        'max_duty', 0, ... % 当前组内最大的单台占空比。
-        'pulse_sum', 0, ... % 当前组内各推力器占空比之和。
-        'active_count', 0, ... % 当前实际喷气的推力器台数。
-        'pair_count', 0, ... % 当前调用组的推力器对数量。
-        'instantaneous_pure', false, ... % 当前组同步喷气时是否始终保持纯控制。
-        'instantaneous_mode_count', 0, ... % 当前组同步喷气的纯控制阶段数量。
-        'is_impulse_margin_fallback', false, ... % 已停用的旧数据字段，恒为false。
-        'impulse_margin', struct(), ... % 已停用的旧数据字段，保持空结构。
-        'retired_primary_thrusters', [], ... % 故障后整组退役、不再按主份喷气的推力器编号。
-        'reconfigured', false, ... % 当前调用组是否相对主份发生切换。
-        'structurally_reconfigurable', true, ... % 当前故障下该轴是否还能找到候选调用组。
+        'row_idx', 0, ...
+        'command', 0, ...
+        'thrusters', [], ...
+        'nominal_thrusters', [], ...
+        'blocked_thrusters', [], ...
+        'duty', [], ...
+        'applied_duty', [], ...
+        'applied_scale', 1, ...
+        'coupling_norm', NaN, ...
+        'desired_residual', NaN, ...
+        'max_duty', 0, ...
+        'pulse_sum', 0, ...
+        'active_count', 0, ...
+        'pair_count', 0, ...
+        'instantaneous_pure', false, ...
+        'instantaneous_mode_count', 0, ...
+        'is_impulse_margin_fallback', false, ...
+        'impulse_margin', struct(), ...
+        'retired_primary_thrusters', [], ...
+        'reconfigured', false, ...
+        'structurally_reconfigurable', true, ...
         'priority_tier',0,'square_residual',NaN,'pose_coefficient',zeros(6,1), ...
         'predicted_pose_error',zeros(6,1),'pose_score',NaN, ...
         'optimization_status','not_evaluated', ...
-        'status', 'empty'); % 当前轴调用状态，例如主份、备用、最小脉宽剔除等。
+        'status', 'empty');
 
-    % 布局不变时复用主份和故障备份表。故障表按故障集合按需建立，
-    % 在线控制阶段只需查表和按指令幅值缩放占空比。
     persistent strategy_cache
     cache_idx = 0;
     for index = 1:numel(strategy_cache)
@@ -264,9 +243,6 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         return;
     end
 
-    % 先为每一个有指令的轴保存一整组“纯轴向”占空比模板。这里不做
-    % 单台饱和或单台最小脉宽截断；否则会改变组内各台的比例，原本的
-    % 力/力矩配平将不再成立。
     orbit_axis_duty = zeros(N, 3);
     attitude_axis_duty = zeros(N, 3);
     axis_strategy = cell(2, 3);
@@ -288,23 +264,10 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
 
-    % 任务书的姿控优先在这里以“整组同倍率缩放”实现：
-    %
-    %   u_T = lambda_T * sum_j(u_T,j),
-    %   u_F = lambda_F * sum_j(u_F,j),
-    %   0 <= lambda_T, lambda_F <= 1.
-    %
-    % 每个 u_T,j、u_F,j 都是纯轴向模板。最小脉宽筛选后保留下来的
-    % 指令分别记为 F_sel、T_sel，故缩放后仍满足
-    %   B*u_F = [lambda_F*F_sel; 0],
-    %   B*u_T = [0; lambda_T*T_sel].
-    % 先为姿控留足硬件脉宽；仅当保留姿控组无需容量缩放时，才将剩余
-    % 脉宽分配给轨控。
     [u_F_raw, u_T_raw, ~, ~, orbit_axis_duty, attitude_axis_duty, axis_strategy, scaling] = Decoupled_Group_Scaling(orbit_axis_duty, attitude_axis_duty, axis_strategy, min_duty);
     Prop_F = u_F_raw * params.T;
     Prop_T = u_T_raw * params.T;
 
-    % 同一轴调用组共同起喷；同一台推力器的不同组按最早空闲时刻排列。
     Prop_F_axis_raw = scaling.force_scale * orbit_axis_duty * params.T;
     Prop_T_axis_raw = scaling.attitude_scale * attitude_axis_duty * params.T;
     [pulse_schedule, Prop_F_axis, Prop_T_axis, scheduler_info] = Build_Synchronous_Schedule(Prop_F_axis_raw, Prop_T_axis_raw);
@@ -321,7 +284,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
     if config.three_tier
-        % 用最终已排程脉宽回写诊断，预测随实际组倍率的平方变化。
+
         for family=1:2
             for ax=1:3
                 strategy=axis_strategy{family,ax};
@@ -361,7 +324,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         info.pose_prediction_model=config.periodic_model;
         info.fault_policy = 'retire_affected_complete_group';
         info.strict_paired_mode = config.require_instantaneous_group;
-        info.uses_impulse_margin_fallback = false; % 兼容旧评价字段，已删除备用算法。
+        info.uses_impulse_margin_fallback = false;
         info.uses_periodic_fallback=false;
         for pf=1:2
             for pa=1:3
@@ -394,7 +357,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         info.Prop_T_axis = Prop_T_axis;
         info.Prop_T_axis_raw = Prop_T_axis_raw;
         info.axis_strategy = axis_strategy;
-        info.impulse_margin_unavailable_axes = []; % 兼容旧数据字段。
+        info.impulse_margin_unavailable_axes = [];
         info.Prop_F_used = Prop_F_used;
         info.Prop_T_used = Prop_T_used;
         info.Prop_6D = zeros(N, 1);
@@ -426,9 +389,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     end
 
     function ccInfo=Continuous_Allocation_Domain()
-        % 与执行路径隔离局部变量，避免 MATLAB 嵌套工作区共享 entry/candidate。
-        % 固定主/备组选 preferred_idx；需在线评分的备用组保留其候选库并集。
-        % 连续视图不进入脉宽和时序执行。
+        % 构造连续控制分配可行域。
+
         ccGroups=repmat(struct('axis',0,'direction',0,'thrusters',[], ...
             'ratio',[],'endpoint',zeros(6,1),'backup_candidates',false,'priority_tier',0,'pose_score',0, ...
             'square_residual',0),0,1);
@@ -449,7 +411,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                         'thrusters',ccCandidate.group,'ratio',ccRatio,'endpoint',ccEndpoint, ...
                         'backup_candidates',ccEntry.uses_periodic_fallback, ...
                         'priority_tier',ccCandidate.priority_tier,'pose_score',ccCandidate.pose_score, ...
-                        'square_residual',ccCandidate.square_residual); %#ok<AGROW>
+                        'square_residual',ccCandidate.square_residual);
                 end
             end
         end
@@ -458,17 +420,17 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             'table_selection',active_bank{1,1}.selection_diagnostics);
     end
 
-    % 新规则：纯控制优先，标况最少台数；不强制全覆盖、不限制复用轴数。
-    % 旧逐方向贪心实现完整保留在下面的 *_Legacy 本地函数中。
     function [bank, usage_count] = Build_Nominal_Bank()
+        % 建立标况调用组库。
         bank = Build_Raw_Bank([], false);
         if config.debug_selection, fprintf('Pure candidates: %d\n',sum(cellfun(@(e)numel(e.candidates),bank),'all')); end
         [bank, usage_count] = Select_Complete_Table(bank, 1:N, true);
     end
 
     function bank = Build_Fault_Bank(faults, nominal, nominal_usage)
+        % 建立故障工况调用组库。
         if ~config.three_tier
-            % 异步仍走原流程，本次仅调整同步故障表。
+
             bank=Build_Fault_Bank_Rebuild_All_Legacy(faults,nominal,nominal_usage);
             return;
         end
@@ -480,11 +442,11 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 if original.preferred_idx>0
                     primary=original.candidates(original.preferred_idx);
                     if any(ismember(primary.group,faults))
-                        % 只为受损主份对应的正/负方向重新生成三层备用候选。
-                        entry=Build_Axis_Entry(ax,2*dc-3,healthy,true);
+
+                        entry=Build_Axis_Entry(ax,2*dc-3,healthy,~config.hybrid_fixed_only);
                         entry.fixed_primary=false; entry.fault_affected=true;
                     else
-                        % 直接沿用该主份及比例，不重新搜索、不重新排序。
+
                         entry.candidates=primary; entry.preferred_idx=1;
                         entry.fixed_primary=true;
                     end
@@ -493,11 +455,12 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 bank{ax,dc}=entry;
             end
         end
-        % 此处只汇总完整表的诊断；fixed_primary 条目不参加重新选组。
+
         [bank,~]=Select_Complete_Table(bank,healthy,false);
     end
 
     function bank = Build_Fault_Bank_Rebuild_All_Legacy(faults, nominal, ~)
+        % 按旧版规则重建故障下的全部调用组。
         bank = Build_Raw_Bank(faults, config.three_tier);
         for ax=1:6
             for dc=1:2
@@ -512,8 +475,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     end
 
     function [bank, usage_count] = Select_Complete_Table(bank, healthy, is_nominal)
-        % 两个跨轴硬约束已取消，各方向可独立选组，无需整数规划。
-        % 保留候选缺失方向的其他可用组，不因未覆盖成员而否决整张表。
+        % 选择完整调用表。
+
         counts=cellfun(@(e)numel(e.candidates),bank);
         axis_usage=false(N,6); total_members=0;
         for ch=1:numel(bank)
@@ -523,7 +486,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 if ~is_nominal && isfield(entry,'fixed_primary') && entry.fixed_primary
                     entry.preferred_idx=1;
                 else
-                if is_nominal
+                if is_nominal || config.hybrid_fixed_only
                     rank=[[pool.group_size]',[pool.pulse_sum_unit]',[pool.max_duty_unit]'];
                 else
                     if entry.uses_periodic_fallback
@@ -559,6 +522,15 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             if isfield(e,'fixed_primary'), diag.local_fault_replacement=true; end
             if e.preferred_idx>0, diag.priority_tiers(tier_ch)=e.candidates(e.preferred_idx).priority_tier; end
         end
+        if config.hybrid_fixed_only
+            diag.hybrid_fixed_joint=true;
+            diag.joint_fallback_directions=diag.fault_affected_directions & counts==0;
+            diag.nominal_missing_directions=false(6,2);
+            for ch=1:numel(bank)
+                entry=bank{ch};
+                diag.nominal_missing_directions(ch)=isempty(entry.nominal_group);
+            end
+        end
         if any(diag.priority_tiers(:)>=2)
             diag.status='best_found_verified_templates';
             diag.global_optimum_proven=false;
@@ -571,191 +543,11 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
 
-    function [bank, usage_count] = Select_Complete_Table_Constrained_Legacy(bank, healthy, is_nominal)
-        % x 为每个方向的候选选择，y(i,k) 为推力器 i 是否参与物理轴 k。
-        counts=cellfun(@(e)numel(e.candidates),bank);
-        channels=find(counts>0); nx=sum(counts(:)); ny=6*N;
-        usage_count=zeros(N,1); selected=zeros(6,2); axis_usage=false(N,6);
-        status='infeasible'; exitflag=-2; objective=NaN; minimum_reuse=NaN;
-        if nx>0
-            eq=sparse(numel(channels),nx+ny); link=sparse(ny,nx+ny);
-            coverage=sparse(numel(healthy),nx+ny); cost=zeros(nx+ny,1);
-            offsets=zeros(6,2); offset=0;
-            for ci=1:numel(channels)
-                ch=channels(ci); [ax,~]=ind2sub([6,2],ch); entry=bank{ch};
-                ix=offset+(1:counts(ch)); offsets(ch)=offset; eq(ci,ix)=1;
-                for gi=1:counts(ch)
-                    members=entry.candidates(gi).group;
-                    link((ax-1)*N+members,ix(gi))=1;
-                    if is_nominal
-                        cost(ix(gi))=numel(members);
-                    else
-                        % 故障不惩罚台数/复用；等资格时偏好较强的方向能力。
-                        cost(ix(gi))=entry.candidates(gi).max_duty_unit;
-                    end
-                end
-                offset=offset+counts(ch);
-            end
-            % 同一物理轴只有正负两个方向，故 sum(x含i)<=2*y 足够。
-            link(:,nx+(1:ny))=-2*speye(ny);
-            exact=-link; exact(:,nx+(1:ny))=speye(ny);
-            for hi=1:numel(healthy)
-                coverage(hi,nx+healthy(hi)+(0:5)*N)=-1;
-            end
-            A=[link;exact;coverage]; rhs=[zeros(2*ny,1);-ones(numel(healthy),1)];
-            if is_nominal
-                limits=sparse(N,nx+ny);
-                for ax=1:6, limits(:,nx+(ax-1)*N+(1:N))=speye(N); end
-                A=[A;limits]; rhs=[rhs;config.nominal_axis_limit*ones(N,1)];
-            end
-            try
-                options=optimoptions('intlinprog','Display','off','MaxTime',config.selection_time_limit, ...
-                    'RelativeGapTolerance',1e-6,'AbsoluteGapTolerance',1e-7, ...
-                    'RootLPMaxIterations',3000,'LPMaxIterations',3000);
-                if config.debug_selection, fprintf('MILP: %d variables, %d inequalities\n',nx+ny,size(A,1)); end
-                [solution,objective,exitflag]=intlinprog(cost,1:(nx+ny),A,rhs,eq, ...
-                    ones(numel(channels),1),zeros(nx+ny,1),ones(nx+ny,1),options);
-                if config.debug_selection, fprintf('MILP returned: %d\n',exitflag); end
-                if ~isempty(solution)
-                    rounded=round(solution);
-                    valid=all(abs(solution-rounded)<1e-5) && ...
-                        all(A*rounded<=rhs+1e-7) && all(abs(eq*rounded-1)<1e-7);
-                    if valid
-                        status='feasible'; if exitflag==1, status='optimal'; end
-                        for ci=1:numel(channels)
-                            ch=channels(ci); [ax,~]=ind2sub([6,2],ch);
-                            gi=find(rounded(offsets(ch)+(1:counts(ch)))>0,1);
-                            selected(ch)=gi; members=bank{ch}.candidates(gi).group;
-                            axis_usage(members,ax)=true;
-                        end
-                        usage_count=sum(axis_usage,2);
-                    end
-                elseif exitflag~=-2
-                    status='undetermined';
-                end
-                if is_nominal && exitflag==-2
-                    % 只做诊断，不放宽实际调用：证明全覆盖纯组所需的最小最大复用轴数。
-                    relaxed=[A(1:end-N,:),sparse(size(A,1)-N,1); ...
-                        limits,-ones(N,1)];
-                    relaxedCost=[zeros(nx+ny,1);1];
-                    [~,reuseObjective,reuseFlag]=intlinprog(relaxedCost,1:(nx+ny), ...
-                        relaxed,[rhs(1:end-N);zeros(N,1)],[eq,sparse(size(eq,1),1)], ...
-                        ones(numel(channels),1),zeros(nx+ny+1,1),[ones(nx+ny,1);6],options);
-                    if reuseFlag==1, minimum_reuse=round(reuseObjective); end
-                end
-            catch selection_error
-                status=['solver_error: ',selection_error.identifier];
-            end
-        end
-        valid_table=any(strcmp(status,{'feasible','optimal'}));
-        diag=struct('status',status,'exitflag',exitflag,'objective',objective, ...
-            'valid',valid_table,'complete_directions',numel(channels)==12, ...
-            'covered_thrusters',find(any(axis_usage,2))', ...
-            'uncovered_thrusters',setdiff(healthy,find(any(axis_usage,2))'), ...
-            'axis_assignment',axis_usage,'axis_reuse_count',usage_count, ...
-            'missing_directions',find(counts==0),'nominal_axis_limit',config.nominal_axis_limit, ...
-            'minimum_required_max_axis_reuse',minimum_reuse);
-        for ch=1:numel(bank)
-            entry=bank{ch}; entry.selection_diagnostics=diag;
-            entry.preferred_idx=selected(ch);
-            if valid_table && selected(ch)>0 && is_nominal
-                entry.nominal_group=entry.candidates(selected(ch)).group;
-            elseif ~valid_table
-                % 保留候选用于诊断，但禁止退回第一候选绕过覆盖/复用约束。
-                entry.rejected_candidates=entry.candidates;
-                entry.candidates=repmat(candidate_template,0,1);
-            end
-            bank{ch}=entry;
-        end
-    end
 
-    % 为无故障工况建立最简主份调用库并记录推力器复用次数。
-    function [bank, usage_count] = Build_Nominal_Bank_Legacy()
-        bank = Build_Raw_Bank([], false);
-        usage_count = zeros(N, 1);
 
-        % 候选数少的轴向优先选主份。每个轴向只在“最少台数候选”
-        % 之间比较，先减少与已选主份的重叠，再比较总脉宽。
-        channel_rows = repelem((1:6)', 2);
-        channel_cols = repmat((1:2)', 6, 1);
-        difficulty = inf(numel(channel_rows), 1);
-        for channel_idx = 1:numel(channel_rows)
-            entry = bank{channel_rows(channel_idx), channel_cols(channel_idx)};
-            difficulty(channel_idx) = numel(entry.candidates);
-        end
-        [~, channel_order] = sort(difficulty, 'ascend');
 
-        for order_idx = 1:numel(channel_rows)
-            channel_idx = channel_order(order_idx);
-            row_idx = channel_rows(channel_idx);
-            direction_col = channel_cols(channel_idx);
-            entry = bank{row_idx, direction_col};
-            if isempty(entry.candidates)
-                continue;
-            end
-
-            rank = zeros(numel(entry.candidates), 4);
-            for candidate_idx = 1:numel(entry.candidates)
-                group = entry.candidates(candidate_idx).group;
-                trial_usage = usage_count;
-                trial_usage(group) = trial_usage(group) + 1;
-                rank(candidate_idx, :) = [sum(usage_count(group)), max(trial_usage), entry.candidates(candidate_idx).pulse_sum_unit, candidate_idx];
-            end
-            [~, order] = sortrows(rank, [1 2 3 4]);
-            entry.preferred_idx = order(1);
-            entry.nominal_group = entry.candidates(entry.preferred_idx).group;
-            usage_count(entry.nominal_group) = usage_count(entry.nominal_group) + 1;
-            bank{row_idx, direction_col} = entry;
-        end
-    end
-
-    % 为给定故障集合建立健康备用调用库。
-    function bank = Build_Fault_Bank_Legacy(faults, nominal, nominal_usage)
-        bank = Build_Raw_Bank(faults, false);
-        for bank_row = 1:6
-            for direction_col = 1:2
-                entry = bank{bank_row, direction_col};
-                nominal_entry = nominal{bank_row, direction_col};
-                if nominal_entry.preferred_idx > 0
-                    entry.nominal_group = nominal_entry.candidates(nominal_entry.preferred_idx).group;
-                end
-                if isempty(entry.candidates)
-                    bank{bank_row, direction_col} = entry;
-                    continue;
-                end
-
-                % 故障未命中主份时保持原主份，避免无谓切换。
-                if ~any(ismember(entry.nominal_group, faults))
-                    same_idx = 0;
-                    for candidate_idx = 1:numel(entry.candidates)
-                        if isequal(sort(entry.candidates(candidate_idx).group), sort(entry.nominal_group))
-                            same_idx = candidate_idx;
-                            break;
-                        end
-                    end
-                    if same_idx > 0
-                        entry.preferred_idx = same_idx;
-                        bank{bank_row, direction_col} = entry;
-                        continue;
-                    end
-                end
-
-                % 故障命中主份时，从健康最小组中优先选择较少占用其他
-                % 标况轴向主份的组合，随后比较所需脉宽。
-                rank = zeros(numel(entry.candidates), 4);
-                for candidate_idx = 1:numel(entry.candidates)
-                    group = entry.candidates(candidate_idx).group;
-                    rank(candidate_idx, :) = [sum(nominal_usage(group)), max(nominal_usage(group)), entry.candidates(candidate_idx).pulse_sum_unit, candidate_idx];
-                end
-                [~, order] = sortrows(rank, [1 2 3 4]);
-                entry.preferred_idx = order(1);
-                bank{bank_row, direction_col} = entry;
-            end
-        end
-    end
-
-    % 搜索所有带符号轴向的瞬时纯控制组及同步周期备用。
     function bank = Build_Raw_Bank(blocked_thrusters, allow_periodic_fallback)
+        % 建立原始调用组库。
         healthy=setdiff(1:N,blocked_thrusters); bank=cell(6,2);
         for ax=1:6
             for dc=1:2
@@ -765,6 +557,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     end
 
     function entry=Build_Axis_Entry(row,direction,healthy,allow_fallback)
+        % 建立单轴调用条目。
         candidates=Build_Candidate_Pool(row,direction,healthy,true,true);
         uses_impulse=false; uses_periodic=false;
         if isempty(candidates) && allow_fallback
@@ -778,31 +571,10 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             'uses_impulse_margin_fallback',uses_impulse,'uses_periodic_fallback',uses_periodic);
     end
 
-    function bank = Build_Raw_Bank_Legacy(blocked_thrusters, allow_periodic_fallback)
-        healthy = setdiff(1:N, blocked_thrusters);
-        bank = cell(6, 2);
-        for bank_row = 1:6
-            for direction_col = 1:2
-                direction = 2 * direction_col - 3;
-                candidates = Build_Candidate_Pool(bank_row, direction, healthy, true, true);
-                uses_impulse_margin_fallback = false; uses_periodic_fallback=false;
-                if isempty(candidates) && allow_periodic_fallback
-                    if config.three_tier
-                        candidates=Build_Periodic_Pool(bank_row,direction,healthy);
-                        uses_periodic_fallback=~isempty(candidates);
-                    end
-                end
-                bank{bank_row, direction_col} = struct('direction', direction, 'candidates', candidates, ...
-                    'preferred_idx', double(~isempty(candidates)), 'nominal_group', [], ...
-                    'uses_impulse_margin_fallback', uses_impulse_margin_fallback, ...
-                    'uses_periodic_fallback',uses_periodic_fallback);
-            end
-        end
-    end
 
     function candidates=Build_Periodic_Pool(row_idx,direction,healthy)
-        % 固定单位目标输出，枚举2/4/6台健康组。先验证非负线性可行性，
-        % 再在其零空间内优化平方项；多起点局部优化不宣称全局最优或无解证明。
+        % 建立周期平均控制候选组集合。
+
         candidates=repmat(candidate_template,0,1);
         normM=Matrix_sub./row_scale;
         target=zeros(6,1); target(row_idx)=direction;
@@ -821,13 +593,13 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 seeds=[];
                 if all(base>eta) && max(base)<=ub, seeds=base; end
                 if ~isempty(Z)
-                    % 最大化组内最小权重，避免把带零权重的奇数组冒充偶数组。
+
                     [interior,~,flag]=linprog([zeros(sz,1);-1], ...
                         [-eye(sz),ones(sz,1)],zeros(sz,1),[A,zeros(6,1)],target, ...
                         [eta*ones(sz,1);0],[ub*ones(sz,1);ub],lpOpts);
-                    if flag==1 && interior(end)>eta, seeds(:,end+1)=interior(1:sz); end %#ok<AGROW>
+                    if flag==1 && interior(end)>eta, seeds(:,end+1)=interior(1:sz); end
                     [fuel,~,flag]=linprog(ones(sz,1),[],[],A,target,eta*ones(sz,1),ub*ones(sz,1),lpOpts);
-                    if flag==1, seeds(:,end+1)=fuel; end %#ok<AGROW>
+                    if flag==1, seeds(:,end+1)=fuel; end
                 end
                 if isempty(seeds), continue; end
                 physical=Matrix_sub(:,group); physical(row_idx,:)=0;
@@ -835,7 +607,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 linearIneq=[-Z;Z]; linearRhs=[base-eta;ub-base];
                 proposals=seeds; local_runs=0;
                 if ~isempty(Z)
-                    % 零空间优化保持 Bq=target 精确，不让非线性求解破坏净冲量。
+
                     for seedIndex=1:min(size(seeds,2),config.periodic_solver_starts)
                         z0=Z'*(seeds(:,seedIndex)-base);
                         for kind=1:2
@@ -844,9 +616,9 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                             fun=@(z)sum((metric*((base+Z*z).^2)).^2)/denom;
                             try
                                 z=fmincon(fun,z0,linearIneq,linearRhs,[],[],[],[],[],nlOpts);
-                                proposals(:,end+1)=base+Z*z; local_runs=local_runs+1; %#ok<AGROW>
+                                proposals(:,end+1)=base+Z*z; local_runs=local_runs+1;
                             catch
-                                % 保留线性已验证模板，记录局部优化未能提供额外候选。
+
                             end
                         end
                     end
@@ -873,12 +645,12 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                     if ~isempty(Z)
                         candidate.optimization_status=sprintf('best_found_local_%d_runs',local_runs);
                     end
-                    verified(end+1,1)=candidate; %#ok<AGROW>
+                    verified(end+1,1)=candidate;
                 end
                 if ~isempty(verified)
                     rr=[[verified.priority_tier]',[verified.pose_score]',[verified.max_duty_unit]'];
                     [~,ii]=sortrows(rr);
-                    % 同组保留不同的已验证比例，供实际幅值/最小脉宽筛选；不截掉可执行替代。
+
                     retained=[];
                     for vi=ii(:)'
                         qv=verified(vi).unit_duty;
@@ -889,7 +661,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                             end
                         end
                         if ~duplicate
-                            candidates(end+1,1)=verified(vi); retained(end+1)=vi; %#ok<AGROW>
+                            candidates(end+1,1)=verified(vi); retained(end+1)=vi;
                         end
                     end
                 end
@@ -901,8 +673,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
 
-    % 枚举给定轴向的最简纯控制候选组。
     function candidates = Build_Candidate_Pool(row_idx, direction, healthy, require_even_group, require_instantaneous)
+        % 建立候选推力器组集合。
         normalized_matrix = bsxfun(@rdivide, Matrix_sub, row_scale);
         target = zeros(6, 1);
         target(row_idx) = direction;
@@ -915,8 +687,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
 
         for group_size = group_sizes
-            % healthy 包含全部健康推力器；此处不按模块限制组合，因此会
-            % 同时搜索同模块、对角线、跨模块及故障后的备用调用组。
+
             combinations = nchoosek(healthy, group_size);
             size_candidates = repmat(candidate_template, 0, 1);
             for combination_idx = 1:size(combinations, 1)
@@ -925,11 +696,11 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 other_rows = setdiff(1:6, row_idx);
                 equal_wrench = sum(A, 2);
                 equal_scale = direction * equal_wrench(row_idx);
+                [strict_ok,~]=Equal_Group_Test(equal_wrench,sum(Matrix_sub(:,group),2),row_idx,direction);
                 if require_instantaneous && ~isempty(config.strict_group_contract)
                     contract = config.strict_group_contract;
                     physical = sum(Matrix_sub(:,group),2)./contract.row_reference(:);
-                    if direction*physical(row_idx) >= contract.min_axis_capacity-contract.pure_tolerance && ...
-                            max(abs(physical(other_rows))) <= contract.pure_tolerance && equal_scale > 0
+                    if strict_ok
                         candidate = candidate_template;
                         candidate.group = group;
                         candidate.unit_duty = ones(group_size,1)/equal_scale;
@@ -941,26 +712,24 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                         candidate.instantaneous_mode_count = 1;
                         candidate.pair_count = group_size/2;
                         candidate.is_impulse_margin_fallback = false;
-                        size_candidates(end+1,1) = candidate; %#ok<AGROW>
+                        size_candidates(end+1,1) = candidate;
                     end
                     continue;
                 end
-                % 共同起喷的第一阶段全部成员均喷气，必须已是正向纯控制。
-                % 用必要条件预筛，避免对不可能瞬时纯的组反复求伪逆。
-                if require_instantaneous && (equal_scale<=config.fit_tol || ...
-                        norm(equal_wrench(other_rows))>config.fit_tol)
+
+                if require_instantaneous && ~strict_ok
                     continue;
                 end
                 duty_options = zeros(group_size, 0);
                 if equal_scale > config.fit_tol && norm(equal_wrench(other_rows)) <= config.fit_tol
-                    % 对所有成员施加相同脉宽时，整个喷气阶段始终为纯控制。
-                    duty_options(:, end + 1) = ones(group_size, 1) / equal_scale; %#ok<AGROW>
+
+                    duty_options(:, end + 1) = ones(group_size, 1) / equal_scale;
                 end
                 pinv_duty = pinv(A) * target;
                 pinv_actual = A * pinv_duty;
                 if all(isfinite(pinv_duty)) && all(pinv_duty > config.unit_duty_tol) && norm(pinv_actual - target) <= config.fit_tol
                     if isempty(duty_options) || norm(pinv_duty - duty_options(:, 1)) > config.unit_duty_tol
-                        duty_options(:, end + 1) = pinv_duty; %#ok<AGROW>
+                        duty_options(:, end + 1) = pinv_duty;
                     end
                 end
                 for duty_index = 1:size(duty_options, 2)
@@ -976,7 +745,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                     [candidate.instantaneous_pure, candidate.instantaneous_mode_count] = Is_Instantaneously_Pure_Group(group, unit_duty, row_idx, direction, normalized_matrix);
                     candidate.pair_count = floor(group_size / 2);
                     candidate.is_impulse_margin_fallback = false;
-                    size_candidates(end + 1, 1) = candidate; %#ok<AGROW>
+                    size_candidates(end + 1, 1) = candidate;
                 end
             end
 
@@ -984,10 +753,10 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 instantaneous_mask = [size_candidates.instantaneous_pure];
                 if any(instantaneous_mask)
                     candidates = [candidates; size_candidates(instantaneous_mask)];
-                    % 原最小台数提前退出保留为注释：break;
+
                 end
             else
-                candidates = [candidates; size_candidates]; %#ok<AGROW>
+                candidates = [candidates; size_candidates];
             end
         end
 
@@ -998,7 +767,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             rank = [[candidates.coupling_norm]', [candidates.pulse_sum_unit]', [candidates.max_duty_unit]'];
             [~, order] = sortrows(rank, [1 2 3]);
         else
-            % 旧非瞬时候选排序保留作参考，当前周期备用使用专门的位姿优化。
+
             rank = [[candidates.group_size]', [candidates.pulse_sum_unit]', [candidates.max_duty_unit]'];
             [~, order] = sortrows(rank, [1 2 3]);
         end
@@ -1011,11 +780,9 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         candidates = candidates(1:min(numel(candidates), candidate_limit));
     end
 
-    % 检查共同起喷、逐台关断的每个阶段是否仍保持纯目标轴向。
     function [is_pure, mode_count] = Is_Instantaneously_Pure_Group(group, unit_duty, row_idx, direction, normalized_matrix)
-        % 同一起点喷气时，脉宽较短的成员会先关断。逐一检查每个
-        % 关断阶段仍处于开启状态的集合，只有每个集合均为偶数台且
-        % 仅产生目标轴向时，才称该调用组为瞬时纯控制组。
+        % 判断推力器组是否满足瞬时纯控制。
+
         is_pure = true;
         mode_count = 0;
         positive = unit_duty > config.unit_duty_tol;
@@ -1037,8 +804,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
 
-    % 按主份及同步三层备用的优先级选择一个轴向调用组。
     function [u_axis, strategy] = Select_Axis_Strategy(row_idx, cmd, bank, nominal)
+        % 选择轴向调用方案。
         u_axis = zeros(N, 1);
         strategy = strategy_template;
         strategy.row_idx = row_idx;
@@ -1075,11 +842,9 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
 
         command_scale = abs(cmd) / row_scale(row_idx);
 
-        % 候选已经按“标况主份/故障备份”的优先级排好。此处故意不做
-        % 0~1 限幅：限幅应在六轴叠加后统一进行，才能保留组内比例。
         if entry.uses_periodic_fallback
             selected_idx=0;
-            % 同层按离线位姿评分排序，只切换到当前幅值能满足最小脉宽的模板。
+
             for trial_idx=1:numel(entry.candidates)
                 trial=command_scale*entry.candidates(trial_idx).unit_duty;
                 trial_scale=min(1,1/max(trial));
@@ -1139,9 +904,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         strategy.impulse_margin = struct();
         strategy.retired_primary_thrusters = [];
         if fault_hits_primary
-            % 故障时不允许主份内未故障的成员以残缺组方式续喷。当前
-            % 主份整组退役；若健康成员在备用组中再次出现，它属于新组，
-            % 而非故障组的残余部分。
+
             strategy.retired_primary_thrusters = nominal_group;
         end
         strategy.reconfigured = ~isequal(sort(selected.group), sort(nominal_group));
@@ -1154,18 +917,15 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         strategy.status = selected_status;
     end
 
-    % 按姿控优先原则对轨控组和姿控组实施整组同比例容量缩放。
     function [u_F_raw, u_T_raw, u_F_used, u_T_used, orbit_axis, attitude_axis, strategies, scaling] = Decoupled_Group_Scaling(orbit_axis, attitude_axis, strategies, duty_min)
-        % 本函数是调用策略的执行层。它不修改任意一个组内部的相对
-        % 脉宽，只会删除整组，或将同一控制类别的全部组乘以同一个
-        % 标量。因此纯轨控组仍只产生力，纯姿控组仍只产生力矩。
+        % 计算解耦控制组的缩放系数。
+
         [attitude_axis, strategies, lambda_T, attitude_reason] = Fit_Group_Family(attitude_axis, strategies, 2, ones(N, 1), duty_min);
         u_T_raw = sum(attitude_axis, 2);
         u_T_used = lambda_T * u_T_raw;
 
         if lambda_T < 1 - config.duty_tol
-            % 姿控需求本身已超出一个周期的可执行范围。按照姿控硬优先，
-            % 本周期停掉全部轨控组；姿控仍保持原三轴方向的同比例缩放。
+
             orbit_axis(:) = 0;
             for axis = 1:3
                 strategy = strategies{1, axis};
@@ -1189,15 +949,9 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         scaling = struct('attitude_scale', lambda_T, 'force_scale', lambda_F, 'attitude_reason', attitude_reason, 'force_reason', force_reason);
     end
 
-    % 在不破坏各调用组内部比例的条件下拟合一类控制组的可用脉宽。
     function [axis_duty, strategies, scale, reason] = Fit_Group_Family(axis_duty, strategies, control_type, available_duty, duty_min)
-        % 求所有该类控制组共享的最大倍率
-        %
-        %   scale = min(1, min_i available_duty(i)/sum_j(u_j(i))).
-        %
-        % 因为每个组与每个轴都使用同一 scale，六维配平方程在缩放前后
-        % 同时成立。若缩放后某组任一成员低于最小脉宽，则丢弃整组，再
-        % 重新求倍率，直至稳定。
+        % 拟合控制组组合的分配量。
+
         reason = 'full_command';
         for iteration = 1:(size(axis_duty, 2) + 1)
             raw_duty = sum(axis_duty, 2);
@@ -1224,8 +978,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
 
-    % 计算一类调用组可共同使用的最大占空比倍率。
     function scale = Capacity_Scale(raw_duty, available_duty)
+        % 计算控制能力缩放系数。
         active = raw_duty > config.duty_tol;
         if ~any(active)
             scale = 1;
@@ -1235,8 +989,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         scale = max(0, scale);
     end
 
-    % 删除缩放后任一成员低于最小脉宽的完整调用组。
     function [axis_duty, strategies, removed] = Drop_Undersized_Groups(axis_duty, strategies, control_type, scale, duty_min)
+        % 剔除脉宽低于最小值的控制组。
         removed = false;
         if duty_min <= config.duty_tol
             return;
@@ -1248,8 +1002,6 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 continue;
             end
 
-            % 最小脉宽不能通过提高组内某台的脉宽来满足；那会在这一
-            % 周期额外引入力/力矩。整组跳过仍保持已执行控制的纯轴向性。
             axis_duty(:, axis) = 0;
             strategy = strategies{control_type, axis};
             strategy.applied_duty = zeros(size(strategy.duty));
@@ -1260,8 +1012,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
 
-    % 将同步调用组安排为同组同步、同台不重叠的实际喷气时段。
     function [schedule_out, force_axis, attitude_axis, scheduler_out] = Build_Synchronous_Schedule(force_axis, attitude_axis)
+        % 生成同步分时复用喷气时序。
         intervals = cell(N, 1);
         force_intervals = cell(N, 1);
         attitude_intervals = cell(N, 1);
@@ -1332,7 +1084,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     end
 
     function [members,ratio]=Axiswise_Pseudoinverse_Rule(row,direction,healthy)
-        % 单一分配规则供执行、补偿能力及调用成员查询复用。
+        % 按各轴伪逆规则分配推力器。
+
         members=healthy(direction*Matrix_sub(row,healthy)>1e-3);
         efficiency=abs(Matrix_sub(row,members))';
         ratio=zeros(numel(members),1);
@@ -1340,10 +1093,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     end
 
     function reserveInfo=Async_Idle_Axis_Reserve()
-        % 连续占空比补偿，不涉及最小脉宽/未来调度。固定已有任务，
-        % 逐台补偿 u_i(c)=min(c*r_i,free_i)，忙碌成员截为零。
-        % 枚举全部截取断点，精确检查各线性段上其余五维是否为零。
-        % 这是单轴新增指令能力，不是任意多轴补偿可达域。
+        % 计算异步复用下空闲占空比的轴向能力。
+
         free=params.idle_duty_limit(:);
         validateattributes(free,{'numeric'},{'size',[N,1],'>=',0,'<=',1,'finite'});
         healthy=setdiff(1:N,faulty_thrusters); free(faulty_thrusters)=0;
@@ -1383,6 +1134,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
     end
 
     function [output_pulse,result_info]=Asynchronous_Reuse()
+        % 执行异步分时复用分配。
         validateattributes(params.T,{'numeric'},{'scalar','positive','finite'});
         validateattributes(params.t_min,{'numeric'},{'scalar','nonnegative','finite'});
         cp=params; cp.alloc_mode='synchronous_time_division'; cp.allocation_strategy='primary_backup';
@@ -1398,7 +1150,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
                 status='empty';
                 if abs(cmd)>=1e-6
                     if fault_mode
-                        % 历史单轴同向效率伪逆，不做六维耦合配平。
+
                         [members,ratio]=Axiswise_Pseudoinverse_Rule(row,sign(cmd),healthy);
                         q(members)=abs(cmd)*ratio;
                         status='fault_axiswise_pseudoinverse';
@@ -1419,7 +1171,7 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             end
         end
         force_axis=force_raw; attitude_axis=attitude_raw;
-        % 历史死区按每台的控制类别总脉宽检查；相邻轴段是同一次连续开阀。
+
         force_axis(sum(force_axis,2)<params.t_min,:)=0;
         attitude_axis(sum(attitude_axis,2)<params.t_min,:)=0;
         for member=1:N
@@ -1477,80 +1229,9 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         result_info.period_average_decoupled=result_info.orbit_cross_torque<=1e-8 && result_info.attitude_cross_force<=1e-8;
     end
 
-    % 执行任务书定义的逐台姿控优先异步分时复用。
-    % 原比例分摊版本保留供对照，当前异步入口不调用。
-    function [output_pulse, result_info] = Asynchronous_Reuse_Ratio_Legacy()
-        synchronous_params = params;
-        synchronous_params.alloc_mode = 'synchronous_time_division';
-        synchronous_params.allocation_strategy = 'primary_backup';
-        synchronous_params.disable_synchronous_tiers=true; % 异步保持原规则，避免继承同步新增备用层。
-        [~, force_info] = Thruster_invocation(v_cmd1, zeros(3, 1), Matrix_sub, faulty_thrusters, synchronous_params);
-        [~, attitude_info] = Thruster_invocation(zeros(3, 1), v_cmd2, Matrix_sub, faulty_thrusters, synchronous_params);
-        requested_force_axis = max(0, force_info.Prop_F_axis);
-        requested_attitude_axis = max(0, attitude_info.Prop_T_axis);
-        requested_force = sum(requested_force_axis, 2);
-        requested_attitude = sum(requested_attitude_axis, 2);
-        attitude_pulse = min(requested_attitude, params.T);
-        force_pulse = min(requested_force, max(0, params.T - attitude_pulse));
-        attitude_ratio = zeros(N, 1);
-        force_ratio = zeros(N, 1);
-        active_attitude = requested_attitude > 1e-12;
-        active_force = requested_force > 1e-12;
-        attitude_ratio(active_attitude) = attitude_pulse(active_attitude) ./ requested_attitude(active_attitude);
-        force_ratio(active_force) = force_pulse(active_force) ./ requested_force(active_force);
-        attitude_axis = requested_attitude_axis .* attitude_ratio;
-        force_axis = requested_force_axis .* force_ratio;
-        [schedule_out, scheduler_out] = Build_Asynchronous_Schedule(force_axis, attitude_axis);
-        output_pulse = attitude_pulse + force_pulse;
-        result_info = force_info;
-        result_info.mode = 'asynchronous_time_division';
-        result_info.reuse_strategy = 'asynchronous_time_division';
-        result_info.allocation_strategy = 'primary_backup';
-        result_info.solver = 'primary_backup_then_taskbook_per_thruster_clipping';
-        result_info.strict_paired_mode = force_info.strict_paired_mode && attitude_info.strict_paired_mode;
-        result_info.uses_impulse_margin_fallback = force_info.uses_impulse_margin_fallback || attitude_info.uses_impulse_margin_fallback;
-        result_info.nominal_reuse_count = max(force_info.nominal_reuse_count, attitude_info.nominal_reuse_count);
-        result_info.structurally_reconfigurable = force_info.structurally_reconfigurable && attitude_info.structurally_reconfigurable;
-        result_info.strictly_reconfigurable = force_info.strictly_reconfigurable && attitude_info.strictly_reconfigurable;
-        result_info.Prop_F = requested_force;
-        result_info.Prop_T = requested_attitude;
-        result_info.Prop_F_used = force_pulse;
-        result_info.Prop_T_used = attitude_pulse;
-        result_info.Prop_F_axis = force_axis;
-        result_info.Prop_T_axis = attitude_axis;
-        result_info.Prop_F_axis_raw = requested_force_axis;
-        result_info.Prop_T_axis_raw = requested_attitude_axis;
-        result_info.Prop_6D = zeros(N, 1);
-        result_info.Prop_Final = output_pulse;
-        result_info.schedule = schedule_out;
-        result_info.scheduler = scheduler_out;
-        result_info.scheduler_force_axis_suppressed = [];
-        result_info.axis_strategy(2, :) = attitude_info.axis_strategy(2, :);
-        result_info.impulse_margin_unavailable_axes = unique([force_info.impulse_margin_unavailable_axes(:); attitude_info.impulse_margin_unavailable_axes(:)]);
-        result_info.force_scale = sum(force_pulse) / (sum(requested_force) + eps);
-        result_info.attitude_scale = sum(attitude_pulse) / (sum(requested_attitude) + eps);
-        result_info.force_scale_reason = 'taskbook_per_thruster_remaining_time';
-        result_info.attitude_scale_reason = 'attitude_priority';
-        result_info.orbit_wrench_raw = Matrix_sub * (requested_force / params.T);
-        result_info.attitude_wrench_raw = Matrix_sub * (requested_attitude / params.T);
-        result_info.orbit_wrench = Matrix_sub * (force_pulse / params.T);
-        result_info.attitude_wrench = Matrix_sub * (attitude_pulse / params.T);
-        result_info.orbit_cross_torque = norm(result_info.orbit_wrench(4:6));
-        result_info.attitude_cross_force = norm(result_info.attitude_wrench(1:3));
-        result_info.period_average_decoupled = result_info.orbit_cross_torque <= 1e-8 && result_info.attitude_cross_force <= 1e-8;
-        result_info.duty = output_pulse / params.T;
-        result_info.command = command;
-        result_info.actual = Matrix_sub * result_info.duty;
-        result_info.residual = command - result_info.actual;
-        result_info.reuse_scale = ones(N, 1);
-        result_info.reuse_scale(active_force) = force_ratio(active_force);
-        result_info.orbit_keep_ratio = result_info.force_scale;
-        result_info.att_keep_ratio = result_info.attitude_scale;
-        result_info.max_raw_pulse = max(requested_force + requested_attitude);
-    end
 
-    % 按每台推力器的“姿控后轨控”顺序生成异步脉冲时序。
     function [schedule_out, scheduler_out] = Build_Asynchronous_Schedule(force_axis, attitude_axis)
+        % 生成异步分时复用喷气时序。
         intervals = cell(N, 1);
         force_intervals = cell(N, 1);
         attitude_intervals = cell(N, 1);
@@ -1585,24 +1266,173 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         scheduler_out = struct('peak_orbit_torque', NaN, 'peak_attitude_force', NaN, 'peak_torque_limit', NaN, 'peak_force_limit', NaN, 'peak_constraint_met', true, 'suppressed_force_axes', [], 'force_axis_pulse', force_axis, 'attitude_axis_pulse', attitude_axis, 'time_scale', 1, 'status', 'taskbook_asynchronous');
     end
 
-    % 直接求健康推力器的有界六维最小二乘占空比。
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%         result_info = struct('mode', 'joint_optimization', 'reuse_strategy', 'joint_optimization', 'allocation_strategy', 'joint_optimization', 'solver', 'bounded_projected_gradient_weighted_least_squares', 'fault_policy', 'remove_faulty_columns_before_optimization', 'strict_paired_mode', false, 'uses_impulse_margin_fallback', false, 'nominal_reuse_count', zeros(N, 1), 'structurally_reconfigurable', relative_residual <= 5e-3, 'strictly_reconfigurable', relative_residual <= 5e-3, 'Prop_F', zeros(N, 1), 'Prop_T', zeros(N, 1), 'Prop_F_used', zeros(N, 1), 'Prop_T_used', zeros(N, 1), 'Prop_F_axis', zeros(N, 3), 'Prop_T_axis', zeros(N, 3), 'Prop_F_axis_raw', zeros(N, 3), 'Prop_T_axis_raw', zeros(N, 3), 'Prop_6D', output_pulse, 'Prop_Final', output_pulse, 'schedule', schedule_out, 'scheduler', struct('peak_orbit_torque', NaN, 'peak_attitude_force', NaN, 'peak_torque_limit', NaN, 'peak_force_limit', NaN, 'peak_constraint_met', true, 'suppressed_force_axes', [], 'force_axis_pulse', zeros(N, 3), 'attitude_axis_pulse', zeros(N, 3), 'time_scale', 1, 'status', 'joint_optimization'), 'scheduler_force_axis_suppressed', [], 'axis_strategy', {joint_strategy}, 'impulse_margin_unavailable_axes', [], 'force_scale', NaN, 'attitude_scale', NaN, 'force_scale_reason', 'not_separated_in_joint_optimization', 'attitude_scale_reason', 'not_separated_in_joint_optimization', 'orbit_wrench_raw', NaN(6, 1), 'attitude_wrench_raw', NaN(6, 1), 'orbit_wrench', NaN(6, 1), 'attitude_wrench', NaN(6, 1), 'orbit_cross_torque', NaN, 'attitude_cross_force', NaN, 'period_average_decoupled', false, 'duty', duty, 'command', command, 'actual', actual, 'residual', command - actual, 'relative_residual', relative_residual, 'iterations', iterations, 'healthy_thrusters', healthy, 'faulty_thrusters', faulty_thrusters, 'reuse_scale', ones(N, 1), 'orbit_keep_ratio', NaN, 'att_keep_ratio', NaN, 'max_raw_pulse', max(output_pulse), 'attitude_window', NaN, 'position_window', NaN);
-    function [output_pulse, result_info] = Joint_Optimization()
+    function catalog=Strict_Group_Catalog()
+        % 批量列出满足实际调用判据的等时瞬时纯控制组。
+        persistent maskCache
+        cacheKey=sprintf('%d/%d',N,config.max_strict_group_size);
+        if isempty(maskCache),maskCache=containers.Map('KeyType','char','ValueType','any');end
+        if isKey(maskCache,cacheKey),masks=maskCache(cacheKey);
+        else
+            masks=zeros(N,0);
+            for sz=2:2:config.max_strict_group_size
+                groups=nchoosek(1:N,sz);block=zeros(N,size(groups,1));
+                for member=1:sz
+                    block(sub2ind(size(block),groups(:,member)',1:size(groups,1)))=1;
+                end
+                masks=[masks,block];
+            end
+            maskCache(cacheKey)=masks;
+        end
+        if ~isempty(faulty_thrusters),masks=masks(:,~any(masks(faulty_thrusters,:),1));end
+        wrench=Matrix_sub*masks;normalized=wrench./row_scale;
+        valid=false(size(masks,2),12);
+        for ax=1:6
+            for dc=1:2
+                valid(:,ax+6*(dc-1))=Equal_Group_Test(normalized,wrench,ax,2*dc-3)';
+            end
+        end
+        catalog=struct('masks',masks,'valid',valid,'counts',reshape(sum(valid,1),6,2), ...
+            'sizes',sum(masks,1),'row_scale',row_scale,'model','equal_time_instantaneous_pure_groups');
+    end
+
+    function [accepted,equal_scale]=Equal_Group_Test(normalized,physical,row,direction)
+        % 为优化和实际选组共用瞬时纯控制验收规则。
+        other=setdiff(1:6,row);equal_scale=direction*normalized(row,:);
+        if isempty(config.strict_group_contract)
+            accepted=equal_scale>config.fit_tol & sqrt(sum(normalized(other,:).^2,1))<=config.fit_tol;
+        else
+            contract=config.strict_group_contract;physical=physical./contract.row_reference(:);
+            accepted=direction*physical(row,:)>=contract.min_axis_capacity-contract.pure_tolerance & ...
+                max(abs(physical(other,:)),[],1)<=contract.pure_tolerance & equal_scale>0;
+        end
+    end
+
+    function fixedParams=Hybrid_Fixed_Params()
+        % 获取混合策略使用的固定主备组配置。
+        fixedParams=params;
+        fixedParams.alloc_mode='synchronous_time_division';
+        fixedParams.allocation_strategy='primary_backup';
+        fixedParams.hybrid_fixed_only=true;
+        fixedParams.disable_synchronous_tiers=false;
+    end
+
+    function domain=Hybrid_Allocation_Domain()
+        % 返回固定组能力模型及故障联合补足方向。
+        fixedParams=Hybrid_Fixed_Params();
+        fixedParams.continuous_capability_only=true;
+        [~,domain]=Thruster_invocation(zeros(3,1),zeros(3,1),Matrix_sub,faulty_thrusters,fixedParams);
+        domain.mode='joint_optimization';
+        domain.hybrid_fixed_joint=true;
+        domain.joint_fallback_directions=domain.table_selection.joint_fallback_directions;
+        if any(domain.joint_fallback_directions(:))
+            domain.allocation_domain='hybrid_fixed_joint';
+            domain.note='联合补足受当前固定组占用及空闲连续时间窗约束';
+        end
+    end
+
+    function [output_pulse,result_info]=Hybrid_Fixed_Joint()
+        % 标况固定组，故障备用优先，缺少备用时联合补足。
+        fixedParams=Hybrid_Fixed_Params();
+        [fixedPulse,result_info]=Thruster_invocation(v_cmd1,v_cmd2,Matrix_sub,faulty_thrusters,fixedParams);
+        diag=result_info.table_selection;
+        fallbackAxes=false(6,1); missingNominal=false(6,1);
+        jointCommand=zeros(6,1);
+        for row=1:6
+            dc=Direction_Column(sign(command(row)));
+            requested=abs(command(row))>=1e-6;
+            fallbackAxes(row)=requested && diag.joint_fallback_directions(row,dc);
+            missingNominal(row)=requested && diag.nominal_missing_directions(row,dc);
+            if fallbackAxes(row), jointCommand(row)=command(row); end
+            if missingNominal(row)
+                family=1+(row>3); ax=1+mod(row-1,3);
+                st=result_info.axis_strategy{family,ax};
+                st.status='no_nominal_primary'; result_info.axis_strategy{family,ax}=st;
+            end
+        end
+        windowStart=zeros(N,1); windowLength=zeros(N,1);
+        extraPulse=zeros(N,1); jointIterations=0;
+        schedule=result_info.schedule;
+        if any(fallbackAxes)
+            for member=setdiff(1:N,faulty_thrusters)
+                iv=schedule.intervals{member};
+                if ~isempty(iv), iv=sortrows(iv,1); end
+                cursor=0; bestStart=0; bestLength=0;
+                for segment=1:size(iv,1)
+                    gap=max(0,iv(segment,1)-cursor);
+                    if gap>bestLength, bestLength=gap; bestStart=cursor; end
+                    cursor=max(cursor,iv(segment,2));
+                end
+                if params.T-cursor>bestLength, bestLength=params.T-cursor; bestStart=cursor; end
+                windowStart(member)=bestStart; windowLength(member)=max(0,bestLength);
+            end
+            [extraPulse,jointInfo]=Joint_Optimization(jointCommand,windowLength/params.T);
+            jointIterations=jointInfo.iterations;
+            for member=find(extraPulse>1e-12)'
+                interval=[windowStart(member),windowStart(member)+extraPulse(member)];
+                schedule.intervals{member}=sortrows([schedule.intervals{member};interval],1);
+                schedule.axis_intervals{member}(end+1,:)=[interval,0];
+            end
+            for row=find(fallbackAxes)'
+                family=1+(row>3); ax=1+mod(row-1,3);
+                st=result_info.axis_strategy{family,ax};
+                st.status='fault_joint_fallback'; st.reconfigured=true;
+                st.thrusters=find(extraPulse>1e-12)';
+                st.applied_duty=extraPulse(st.thrusters)/params.T;
+                st.instantaneous_pure=false; st.priority_tier=0;
+                result_info.axis_strategy{family,ax}=st;
+            end
+        end
+        output_pulse=fixedPulse+extraPulse;
+        schedule.total_pulse=output_pulse;
+        scale=max(abs(Matrix_sub),[],2); scale(scale<1e-12)=1;
+        result_info.mode='joint_optimization';
+        result_info.reuse_strategy='joint_optimization';
+        result_info.allocation_strategy='joint_optimization';
+        result_info.solver='fixed_primary_backup_then_joint_residual';
+        result_info.hybrid_fixed_joint=true;
+        result_info.fault_policy='preserve_primary_fixed_backup_then_joint';
+        result_info.uses_joint_fallback=any(fallbackAxes);
+        result_info.joint_fallback_axes=find(fallbackAxes)';
+        result_info.unserved_nominal_axes=find(missingNominal)';
+        result_info.fixed_pulse=fixedPulse; result_info.Prop_6D=extraPulse;
+        result_info.Prop_Final=output_pulse; result_info.schedule=schedule;
+        result_info.joint_window_start=windowStart; result_info.joint_window_length=windowLength;
+        result_info.joint_window_policy='largest_contiguous_idle_interval_per_thruster';
+        result_info.iterations=jointIterations;
+        result_info.duty=output_pulse/params.T;
+        result_info.command=command; result_info.actual=Matrix_sub*result_info.duty;
+        result_info.residual=command-result_info.actual;
+        result_info.relative_residual=norm(result_info.residual./scale)/(norm(command./scale)+eps);
+        result_info.command_tracking_met=result_info.relative_residual<=5e-3;
+        result_info.joint_command=jointCommand;
+        result_info.joint_residual=jointCommand-Matrix_sub*(extraPulse/params.T);
+        result_info.max_raw_pulse=max([result_info.max_raw_pulse;output_pulse]);
+        if any(fallbackAxes)
+            result_info.strict_paired_mode=false;
+            result_info.period_average_decoupled=false;
+            result_info.scheduler.status='fixed_groups_with_joint_idle_windows';
+        end
+    end
+
+    function [output_pulse, result_info] = Joint_Optimization(target_command,duty_limit)
+        % 在剩余占空比范围内执行联合优化分配。
+        if nargin<1, target_command=command; end
+        if nargin<2, duty_limit=ones(N,1); end
         healthy = setdiff(1:N, faulty_thrusters);
         joint_scale = max(abs(Matrix_sub), [], 2);
         joint_scale(joint_scale < 1e-12) = 1;
         A = Matrix_sub(:, healthy) ./ joint_scale;
-        b = command ./ joint_scale;
+        b = target_command ./ joint_scale;
         duty_healthy = zeros(numel(healthy), 1);
         iterations = 0;
         if ~isempty(healthy)
-            [duty_healthy, ~] = Projected_Gradient(A, b, 1e-6, zeros(numel(healthy), 1), ones(numel(healthy), 1), 800, 1e-9);
-            active = duty_healthy >= params.t_min / params.T - 1e-9;
+            limits=min(1,max(0,duty_limit(healthy)));
+            [duty_healthy, ~] = Projected_Gradient(A, b, 1e-6, zeros(numel(healthy), 1), limits, 800, 1e-9);
+            active = duty_healthy >= params.t_min / params.T - 1e-9 & limits>=params.t_min/params.T;
             lower = zeros(numel(healthy), 1);
             upper = zeros(numel(healthy), 1);
             lower(active) = params.t_min / params.T;
-            upper(active) = 1;
+            upper(active) = limits(active);
             [duty_healthy, iterations] = Projected_Gradient(A, b, 1e-6, lower, upper, 800, 1e-9);
         end
         duty = zeros(N, 1);
@@ -1622,15 +1452,14 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
             end
         end
         actual = Matrix_sub * duty;
-        relative_residual = norm((command - actual) ./ joint_scale) / (norm(command ./ joint_scale) + eps);
-        % 单条指令的拟合误差不能证明12向可重构，更不能证明瞬时纯控制。
-        % 全工况结论由Reconfig_eval复核，false在这里表示尚未取得该证明。
-        result_info = struct('mode', 'joint_optimization', 'reuse_strategy', 'joint_optimization', 'allocation_strategy', 'joint_optimization', 'solver', 'bounded_projected_gradient_weighted_least_squares', 'fault_policy', 'remove_faulty_columns_before_optimization', 'strict_paired_mode', false, 'uses_impulse_margin_fallback', false, 'nominal_reuse_count', zeros(N, 1), 'structurally_reconfigurable', false, 'strictly_reconfigurable', false, 'reconfigurability_status', 'not_evaluated', 'command_tracking_met', relative_residual <= 5e-3, 'Prop_F', zeros(N, 1), 'Prop_T', zeros(N, 1), 'Prop_F_used', zeros(N, 1), 'Prop_T_used', zeros(N, 1), 'Prop_F_axis', zeros(N, 3), 'Prop_T_axis', zeros(N, 3), 'Prop_F_axis_raw', zeros(N, 3), 'Prop_T_axis_raw', zeros(N, 3), 'Prop_6D', output_pulse, 'Prop_Final', output_pulse, 'schedule', schedule_out, 'scheduler', struct('peak_orbit_torque', NaN, 'peak_attitude_force', NaN, 'peak_torque_limit', NaN, 'peak_force_limit', NaN, 'peak_constraint_met', true, 'suppressed_force_axes', [], 'force_axis_pulse', zeros(N, 3), 'attitude_axis_pulse', zeros(N, 3), 'time_scale', 1, 'status', 'joint_optimization'), 'scheduler_force_axis_suppressed', [], 'axis_strategy', {joint_strategy}, 'impulse_margin_unavailable_axes', [], 'force_scale', NaN, 'attitude_scale', NaN, 'force_scale_reason', 'not_separated_in_joint_optimization', 'attitude_scale_reason', 'not_separated_in_joint_optimization', 'orbit_wrench_raw', NaN(6, 1), 'attitude_wrench_raw', NaN(6, 1), 'orbit_wrench', NaN(6, 1), 'attitude_wrench', NaN(6, 1), 'orbit_cross_torque', NaN, 'attitude_cross_force', NaN, 'period_average_decoupled', false, 'duty', duty, 'command', command, 'actual', actual, 'residual', command - actual, 'relative_residual', relative_residual, 'iterations', iterations, 'healthy_thrusters', healthy, 'faulty_thrusters', faulty_thrusters, 'reuse_scale', ones(N, 1), 'orbit_keep_ratio', NaN, 'att_keep_ratio', NaN, 'max_raw_pulse', max(output_pulse), 'attitude_window', NaN, 'position_window', NaN);
+        relative_residual = norm((target_command - actual) ./ joint_scale) / (norm(target_command ./ joint_scale) + eps);
+
+        result_info = struct('mode', 'joint_optimization', 'reuse_strategy', 'joint_optimization', 'allocation_strategy', 'joint_optimization', 'solver', 'bounded_projected_gradient_weighted_least_squares', 'fault_policy', 'remove_faulty_columns_before_optimization', 'strict_paired_mode', false, 'uses_impulse_margin_fallback', false, 'nominal_reuse_count', zeros(N, 1), 'structurally_reconfigurable', false, 'strictly_reconfigurable', false, 'reconfigurability_status', 'not_evaluated', 'command_tracking_met', relative_residual <= 5e-3, 'Prop_F', zeros(N, 1), 'Prop_T', zeros(N, 1), 'Prop_F_used', zeros(N, 1), 'Prop_T_used', zeros(N, 1), 'Prop_F_axis', zeros(N, 3), 'Prop_T_axis', zeros(N, 3), 'Prop_F_axis_raw', zeros(N, 3), 'Prop_T_axis_raw', zeros(N, 3), 'Prop_6D', output_pulse, 'Prop_Final', output_pulse, 'schedule', schedule_out, 'scheduler', struct('peak_orbit_torque', NaN, 'peak_attitude_force', NaN, 'peak_torque_limit', NaN, 'peak_force_limit', NaN, 'peak_constraint_met', true, 'suppressed_force_axes', [], 'force_axis_pulse', zeros(N, 3), 'attitude_axis_pulse', zeros(N, 3), 'time_scale', 1, 'status', 'joint_optimization'), 'scheduler_force_axis_suppressed', [], 'axis_strategy', {joint_strategy}, 'impulse_margin_unavailable_axes', [], 'force_scale', NaN, 'attitude_scale', NaN, 'force_scale_reason', 'not_separated_in_joint_optimization', 'attitude_scale_reason', 'not_separated_in_joint_optimization', 'orbit_wrench_raw', NaN(6, 1), 'attitude_wrench_raw', NaN(6, 1), 'orbit_wrench', NaN(6, 1), 'attitude_wrench', NaN(6, 1), 'orbit_cross_torque', NaN, 'attitude_cross_force', NaN, 'period_average_decoupled', false, 'duty', duty, 'command', target_command, 'actual', actual, 'residual', target_command - actual, 'relative_residual', relative_residual, 'iterations', iterations, 'healthy_thrusters', healthy, 'faulty_thrusters', faulty_thrusters, 'reuse_scale', ones(N, 1), 'orbit_keep_ratio', NaN, 'att_keep_ratio', NaN, 'max_raw_pulse', max(output_pulse), 'attitude_window', NaN, 'position_window', NaN);
     end
 
-    % 用投影梯度法求解不依赖工具箱的有界最小二乘问题。
     function [duty, iterations] = Projected_Gradient(A, b, regularization, lower, upper, max_iterations, tolerance)
-        duty = min(upper, max(lower, A \ b));
+        % 采用投影梯度法求解有界分配量。
+        duty = min(upper, max(lower, pinv(A) * b));
         step = 1 / max(norm(A, 2)^2 + regularization, 1e-12);
         for iterations = 1:max_iterations
             next_duty = min(upper, max(lower, duty - step * (A' * (A * duty - b) + regularization * duty)));
@@ -1642,8 +1471,8 @@ function [Prop_Final, info] = Thruster_invocation(v_cmd1, v_cmd2, Matrix_sub, fa
         end
     end
 
-    % 将正负方向映射到调用库的两列。
     function direction_col = Direction_Column(direction)
+        % 获取方向对应的列索引。
         if direction < 0
             direction_col = 1;
         else

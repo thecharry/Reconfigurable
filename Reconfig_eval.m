@@ -1,7 +1,6 @@
 function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Reconfig_eval(params,Ball,varargin)
-% 默认：组合凸包控制能力＋独立时序评价。原硬件评价完整保留。
-% 兼容原算法：params.evaluation_model='legacy_hardware'；不作为策略可行性证明。
-% 时序积分入口：q=Reconfig_eval('schedule_metrics',M,schedule,params,cmd,faults)。
+    % 计算硬件控制能力、可诊断性及相关评价数据。
+
     if (ischar(params) || isstring(params)) && strcmp(params,'hardware_metrics')
         Z=Hardware_Analytic_Capability(Ball,varargin{:});
         L=option(Ball,'evaluation_reference_length',2);
@@ -10,7 +9,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Reconfig_eval(params,Ball,varargin)
         Z.Jo=columnAngle(matrix(:,Z.Healthy)./[ones(3,1);L*ones(3,1)]);
         [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
     end
-    % 仅计算理论硬件三维裕度；不枚举开关点、不构造多面体。
+
     if (ischar(params) || isstring(params)) && strcmp(params,'hardware_margin')
         Z=Hardware_Analytic_Capability(Ball,varargin{:});
         [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
@@ -31,7 +30,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Reconfig_eval(params,Ball,varargin)
         Z=Continuous_Group_Projection(Ball,varargin{:});
         [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
     end
-    % 连续分配能力：C=Reconfig_eval('continuous_capability',params,B,faults)。
+
     if (ischar(params) || isstring(params)) && strcmp(params,'continuous_capability')
         Z=Continuous_Control_Capability(Ball,varargin{:});
         [Jc1,Jc2,Jc,Jo,Jt,Jf]=deal([]); return;
@@ -51,17 +50,16 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Reconfig_eval(params,Ball,varargin)
     end
 end
 
-%% 可重构基础评价指标函数
-% 原入口名称：Reconfig_eval；为保留原实现，改为本文件内兼容入口。
 function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_faultys, include_combined_commands)
+    % 计算旧版可重构评价指标。
     if nargin < 3 || isempty(max_faultys)
         max_faultys = 1;
     end
     if nargin < 4 || isempty(include_combined_commands)
         include_combined_commands = true;
     end
-    Matrix_conf = params.F_max * Ball;% 推力器矩阵
-    % 故障组合列表
+    Matrix_conf = params.F_max * Ball;
+
     faultysets = {[]};
     if max_faultys > 0
         combs = nchoosek(1:params.Num, max_faultys);
@@ -73,13 +71,13 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
     end
 
     n_case = numel(faultysets);
-    Jc1 = zeros(n_case, 2);% 控制能力最小值
-    Jc2 = zeros(n_case, 2);% 控制能力最大值
-    Jc = zeros(n_case, 1);% 6维控制能力
-    Jo = zeros(n_case, 1);% 可诊断性
-    Jt = zeros(n_case, 1);% 跟踪性能
-    Jt_err = zeros(n_case, 1);% 跟踪误差
-    Jf = zeros(n_case, 1);% 能耗效率
+    Jc1 = zeros(n_case, 2);
+    Jc2 = zeros(n_case, 2);
+    Jc = zeros(n_case, 1);
+    Jo = zeros(n_case, 1);
+    Jt = zeros(n_case, 1);
+    Jt_err = zeros(n_case, 1);
+    Jf = zeros(n_case, 1);
     invocation_template = struct('axis_callable', false(6, 2), ...
         'strict_axis', false(6, 2), 'axis_capacity', zeros(6, 2), ...
         'force_capacity', 0, 'torque_capacity', 0, 'worst_capacity', 0, ...
@@ -88,7 +86,6 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
         'worst_reference_quality', 0, 'reference_commands_callable', false);
     Invocation = repmat(invocation_template, n_case, 1);
 
-    % 评价指标计算
     for i = 1:n_case
         faulty_idx = faultysets{i};
         healthy_idx = setdiff(1:params.Num, faulty_idx);
@@ -97,14 +94,14 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
         Matrix_conf_H = Matrix_conf(:, healthy_idx);
         scale = max(abs(Matrix_conf), [], 2);
         scale(scale < 1e-12) = 1;
-        
+
         [Jc1(i, 1), Jc2(i, 1)] = Capability(Matrix_conf_F);
         [Jc1(i, 2), Jc2(i, 2)] = Capability(Matrix_conf_T);
         [Jc(i), ~] = Capability(Matrix_conf_H ./ scale);
         Jo(i) = Diagnosability(Matrix_conf_H);
         [Jt(i), Jf(i), Jt_err(i), Invocation(i)] = Tracking_Energy(Matrix_conf, faulty_idx, scale, params, include_combined_commands);
     end
-    % 仅输出原始评价量；跨布局归一化在Plot_results.m中统一完成。
+
     Z = struct();
     Z.FaultSets = faultysets;
     Z.Jc6 = Jc;
@@ -112,18 +109,15 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
     Z.Jo = Jo;
     Z.Jt = Jt;
     Z.Jf = Jf;
-    % Jc 表示任意健康推力器占空比组合可达到的硬件上限；Invocation
-    % 则只统计现有“最简主备调用 + 分时复用”实际能够执行的能力。
+
     Z.Invocation = Invocation;
-    % Z.Raw = struct('JcForce', Jc1(:, 1), 'JcTorque', Jc1(:, 2), ...
-    %                'Jc6', Jc, 'JoAngle', Jo, ...
-    %                'JtQuality', Jt, 'JtError', Jt_err, 'JfPulse', Jf);
+
     Z.Raw = struct('JcForce', Jc1(:, 1), 'JcTorque', Jc1(:, 2), ...
                    'Jc6', Jc, 'JoAngle', Jo, ...
                    'JtQuality', Jt, 'JtError', Jt_err, 'JfPulse', Jf);
 
-    %% 控制能力评价指标
     function [Jc_min, Jc_max] = Capability(Matrix_sub)
+        % 计算控制能力指标。
         n_sub = size(Matrix_sub, 2);
         if n_sub == 0 || isempty(Matrix_sub)
             Jc_min = 0;
@@ -152,8 +146,8 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
         end
     end
 
-    %% 可诊断性评价指标
     function Jo = Diagnosability(Matrix_sub)
+        % 计算可诊断性指标。
         n_sub = size(Matrix_sub, 2);
         if n_sub < 2 || isempty(Matrix_sub)
             Jo = 0;
@@ -175,15 +169,15 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
         min_angle = min(angle_matrix(:));
         if isfinite(min_angle)
             Jo = min_angle;
-            % Jo = sin(min_angle / 2);
+
         else
             Jo = 0;
         end
     end
 
-    %% 跟踪性能和能耗效率评价指标
     function [Jt, Jf, mean_err, invocation] = Tracking_Energy(Matrix_conf, faulty_idx, scale, params, include_combined_commands)
-        % 构建典型指令集
+        % 计算跟踪性能与控制耗量。
+
         dirs = [eye(3), -eye(3)];
         F_cmds = zeros(3, 0);
         T_cmds = zeros(3, 0);
@@ -228,9 +222,6 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
             cmd_quality(k) = 1 / (1 + rel_err);
             pulse_sum(k) = sum(Prop_Final);
 
-            % 前12条指令分别是六个正负轴向的独立中等幅值指令。它们
-            % 用于检查当前调用策略是否真的能给每个带符号轴安排完整组，
-            % 并由组内最大占空比推得该组在一个控制周期内的有效上限。
             if k <= 12
                 if k <= 6
                     row_idx = mod(k - 1, 3) + 1;
@@ -278,10 +269,9 @@ function [Z, Jc1, Jc2, Jc, Jo, Jt, Jf] = Legacy_Reconfig_eval(params, Ball, max_
 
 end
 
-%% 当前策略评价（合并原新增文件，避免独立依赖）
 function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,combined)
-% Verified policy endpoints, not a continuous envelope or global optimum.
-% Hardware: independent continuous duty in [0,1], all non-target rows zero.
+    % 计算调用策略下的可重构评价指标。
+
     if nargin<3 || isempty(maxFaults), maxFaults=1; end
     if nargin<4 || isempty(combined), combined=true; end
     n=size(Ball,2);
@@ -343,7 +333,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
     for g=2:2:min(6,n)
         groups=nchoosek(1:n,g); block=zeros(n,size(groups,1));
         for j=1:size(groups,1), block(groups(j,:),j)=1; end
-        bits=[bits,block]; %#ok<AGROW>
+        bits=[bits,block];
     end
     W=(M./ref)*bits; errors=zeros(count,1);
     for f=1:count
@@ -361,8 +351,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
                 s=2*dir-3; cap=max([0,s*V(axis,pure)]);
                 inv.strict_equal_capacity(axis,dir)=cap*ref(axis);
                 inv.strict_equal_axis(axis,dir)=cap>=1e-5-1e-9;
-                % Actual calls, then re-call at selected-group maximum/minimum
-                % endpoints. Switching is non-monotone: no false bisection proof.
+
                 amplitudes=unique([fraction*ref(axis),H(axis,dir)*[1 .75 .5 .25 .1 .05 .01]]);
                 endpoints=[];
                 for a=reshape(amplitudes(amplitudes>1e-7),1,[])
@@ -371,7 +360,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
                     strategy=info.axis_strategy{1+(axis>3),mod(axis-1,3)+1};
                     if isstruct(strategy) && isfield(strategy,'duty') && any(strategy.duty>1e-12)
                         d=strategy.duty(strategy.duty>1e-12);
-                        endpoints=[endpoints,a/max(d),a*(p.t_min/p.T)/min(d)]; %#ok<AGROW>
+                        endpoints=[endpoints,a/max(d),a*(p.t_min/p.T)/min(d)];
                     end
                 end
                 endpoints=unique(endpoints(endpoints>1e-7 & endpoints<=H(axis,dir)*(1+1e-7)));
@@ -384,7 +373,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
         commands=[diag(fraction*ref),-diag(fraction*ref)];
         if combined
             for i=[1:3,7:9]
-                for j=[4:6,10:12], commands(:,end+1)=commands(:,i)+commands(:,j); end %#ok<AGROW>
+                for j=[4:6,10:12], commands(:,end+1)=commands(:,i)+commands(:,j); end
             end
         end
         err=zeros(size(commands,2),1); consumption=err;
@@ -396,7 +385,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
             err(c)=norm((cmd-q.average)./ref)/norm(cmd./ref);
             valid(c)=q.valid && max(abs(q.pulse-pulse))<=1e-8;
             good(c)=valid(c) && err(c)<=1e-5; consumption(c)=sum(pulse);
-            if good(c), inv.envelope_points(end+1,:)=q.average'; end %#ok<AGROW>
+            if good(c), inv.envelope_points(end+1,:)=q.average'; end
             if c<=12
                 inv.peak_cross_force=max(inv.peak_cross_force,q.peak_cross_force);
                 inv.peak_cross_torque=max(inv.peak_cross_torque,q.peak_cross_torque);
@@ -423,7 +412,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
         quality=max(0,1-err); quality(~valid)=0;
         Jt(f)=mean(quality); Jf(f)=mean(consumption); errors(f)=mean(err);
     end
-    % 控制能力指标改为开关组合凸包裕度；时序验证保留在Invocation中。
+
     timingCapacity=Jc1; envelopeCases=cell(count,1);
     for f=1:count
         c=Switch_Envelope_Capability(p,Ball,faultsets{f}); envelopeCases{f}=c;
@@ -440,7 +429,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
         'Raw',struct('JcForce',Jc1(:,1),'JcTorque',Jc1(:,2),'Jc6',Jc, ...
         'JoAngle',Jo,'JtQuality',Jt,'JtError',errors,'JfPulse',Jf));
     structural=Continuous_Reconfig_Judgment(p,Ball,maxFaults);
-    Z.ContinuousJudgment=structural; % 历史字段名，现为独立硬件判断。
+    Z.ContinuousJudgment=structural;
     Z.Hardware=structural.Hardware;
     Z.CapabilityPending=any(cellfun(@(c)c.Pending,envelopeCases));
     entry=struct('key',key,'value',Z);
@@ -449,6 +438,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf] = Policy_Reconfig_eval(params,Ball,maxFaults,co
 end
 
 function H=hardwareAxes(M,healthy,ref)
+    % 计算硬件各轴向控制能力。
     H=zeros(6,2); if isempty(healthy), return; end
     A=M(:,healthy)./ref;
     opts=optimoptions('linprog','Display','none','ConstraintTolerance',1e-9);
@@ -467,6 +457,7 @@ function H=hardwareAxes(M,healthy,ref)
 end
 
 function [ok,strict,q,info]=probe(a,axis,s,M,faults,p,ref)
+    % 验证指定轴向控制指令的调用结果。
     cmd=zeros(6,1); cmd(axis)=s*a;
     [pulse,info]=Thruster_invocation(cmd(1:3),cmd(4:6),M,faults,p);
     q=Pulse_Schedule_Metrics(M,info.schedule,p,cmd,faults);
@@ -476,6 +467,7 @@ function [ok,strict,q,info]=probe(a,axis,s,M,faults,p,ref)
 end
 
 function inv=keepWitness(inv,ok,strict,q,info,a,axis,dir)
+    % 保留已验证的调用方案与能力数据。
     if ~ok, return; end
     inv.axis_callable(axis,dir)=true;
     inv.strict_axis(axis,dir)=inv.strict_axis(axis,dir)||strict;
@@ -489,6 +481,7 @@ function inv=keepWitness(inv,ok,strict,q,info,a,axis,dir)
 end
 
 function value=columnAngle(A)
+    % 计算列向量之间的最小夹角。
     A=A(:,vecnorm(A)>1e-12); value=0;
     if size(A,2)<2, return; end
     A=A./vecnorm(A); angles=acos(max(-1,min(1,A'*A)));
@@ -496,12 +489,13 @@ function value=columnAngle(A)
 end
 
 function value=option(s,name,default)
+    % 读取选项参数。
     value=default; if isfield(s,name) && ~isempty(s.(name)), value=s.(name); end
 end
 
 function result = Pulse_Schedule_Metrics(matrix, schedule, params, command, faulty)
-% Integrate the actual piecewise-constant BODY-frame schedule, not duty guesses.
-% First moments imply displacement only in a frozen, linear dynamics model.
+    % 计算脉宽调度的评价指标。
+
     if nargin < 5, faulty = []; end
     n=size(matrix,2); T=params.T;
     if ~isfield(schedule,'intervals') || numel(schedule.intervals)~=n
@@ -520,14 +514,14 @@ function result = Pulse_Schedule_Metrics(matrix, schedule, params, command, faul
             if q(j,1)<=merged(end,2)+1e-10
                 merged(end,2)=max(merged(end,2),q(j,2));
             else
-                merged(end+1,:)=q(j,:); %#ok<AGROW>
+                merged(end+1,:)=q(j,:);
             end
         end
         valid=valid && all(merged(:,1)>=-1e-9 & merged(:,2)<=T+1e-9) && ...
             all(merged(:,2)-merged(:,1)>=params.t_min-1e-9);
         intervals{i}=merged;
         pulse(i)=sum(merged(:,2)-merged(:,1));
-        events=[events;merged(:)]; %#ok<AGROW>
+        events=[events;merged(:)];
     end
     valid=valid && all(pulse(faulty)<=1e-10);
     events=unique([0;T;max(0,min(T,events))]);
@@ -559,9 +553,8 @@ function result = Pulse_Schedule_Metrics(matrix, schedule, params, command, faul
 end
 
 function result=Continuous_Control_Capability(params,Ball,faults)
-% 原单方向口径保留：各方向集合取并集，不进行多方向组的和集运算。
-% 多轴连续联动：w=M*R*a, a>=0, R*a<=1；同轴主备候选互斥。
-% 不检查最小脉宽或调度时间；合计占空比上限属于物理分配限制。
+    % 计算连续控制能力。
+
     if nargin<3, faults=[]; end
     n=size(Ball,2);
     validateattributes(Ball,{'numeric'},{'size',[6,n],'finite'});
@@ -580,14 +573,14 @@ function result=Continuous_Control_Capability(params,Ball,faults)
         capacity=hardwareAxes(M,allocation.healthy,params.F_max*ones(6,1));
     else
         for j=1:numel(allocation.groups)
-            group=allocation.groups(j); endpoints(:,end+1)=group.endpoint; %#ok<AGROW>
+            group=allocation.groups(j); endpoints(:,end+1)=group.endpoint;
             d=1+(group.direction>0);
             capacity(group.axis,d)=max(capacity(group.axis,d),group.direction*group.endpoint(group.axis));
         end
     end
     model=allocation.allocation_domain;
     if ~independent, model='fixed_ratio_joint'; end
-    % 原结果标识：'Model',allocation.allocation_domain；'Combination','union'。
+
     result=struct('Model',model,'Mode',allocation.mode, ...
         'Groups',allocation.groups,'Endpoints',endpoints,'Faults',faults, ...
         'TheoryGenerators',M(:,allocation.healthy),'AxisCapacity',capacity, ...
@@ -599,9 +592,8 @@ function result=Continuous_Control_Capability(params,Ball,faults)
 end
 
 function result=Continuous_Group_Projection(capability,rows)
-% 精确到浮点容差的三维分区多面体，不使用方向采样。
-% 纯轴向组的其他分量为零，故投影只需三个目标轴；其他轴取零即不占资源。
-% 每轴可选一个正/负调用组；备用组选在不同分区中互斥，不允许同轴组任意并用。
+    % 计算连续推力器组的投影。
+
     validateattributes(rows,{'numeric'},{'vector','numel',3,'integer','>=',1,'<=',6});
     rows=rows(:)';
     if numel(unique(rows))~=3, error('ContinuousCapacity:Rows','投影坐标不能重复。'); end
@@ -632,19 +624,17 @@ function result=Continuous_Group_Projection(capability,rows)
                         error('ContinuousCapacity:CoupledGroup','调用组含不可忽略的跨轴分量，不能按纯轴模型投影。');
                     end
                     R(group.thrusters,k)=group.ratio;
-                    % 数值纯轴容差下清零小残差，避免把数值噪声误作三维体积。
+
                     W(rows==group.axis,k)=group.endpoint(group.axis);
                 end
                 coefficients=Continuous_Cell_Vertices(R);
                 points=unique((W*coefficients')','rows');
                 counter=counter+1; pieces{counter}=points; pieceGroups{counter}=selected;
-                allPoints=[allPoints;points]; %#ok<AGROW>
+                allPoints=[allPoints;points];
             end
         end
     end
-    % 固定的每个带符号轴仅一组时，集合等于 {W*a:R*a<=1,a>=0}。
-    % 同轴正负同时非零可成对减去抵消量，释放占空比且保持总输出，故集合凸。
-    % 有互斥备用选项时不能使用这个结论，必须保留各分区的并集。
+
     convex=all(counts(:)<=1);
     tolerance=1e-9*max(1,max(abs(allPoints),[],'all'));
     allPoints=unique(round(allPoints/tolerance)*tolerance,'rows');
@@ -655,11 +645,12 @@ function result=Continuous_Group_Projection(capability,rows)
 end
 
 function vertices=Continuous_Cell_Vertices(R)
-% 每个分区最多三个连续组强度。枚举活跃约束即可得到全部顶点。
+    % 计算连续分配单元的顶点。
+
     m=size(R,2);
     if m==0, vertices=zeros(1,0); return; end
     resources=unique([R;eye(m)],'rows'); resources=resources(any(resources>0,2),:);
-    % 全部资源行右端为1，可删掉被逐分量更强的另一行包含的约束。
+
     keep=true(size(resources,1),1);
     for i=1:size(resources,1)
         for j=1:size(resources,1)
@@ -675,15 +666,15 @@ function vertices=Continuous_Cell_Vertices(R)
         if rcond(matrix)<1e-12, continue; end
         x=matrix\b(active);
         if all(A*x<=b+1e-9)
-            vertices(end+1,:)=max(0,min(1,x))'; %#ok<AGROW>
+            vertices(end+1,:)=max(0,min(1,x))';
         end
     end
     vertices=unique(round(vertices/1e-10)*1e-10,'rows');
 end
 
 function report=Interference_Comparison(params,Ball,faults)
-% 姿轨干扰：相同的26条纯力和26条纯力矩指令，含单/双/三轴联动。
-% 纯力指令的非期望力矩、纯力矩指令的非期望力为本页干扰，不含本类别轴间误差。
+    % 比较不同策略的干扰指标。
+
     if nargin<3, faults=[]; end
     modes={'synchronous_time_division','asynchronous_time_division','joint_optimization'};
     p=params; p.Num=size(Ball,2); p.allocation_strategy='primary_backup';
@@ -695,8 +686,7 @@ function report=Interference_Comparison(params,Ball,faults)
     validateattributes(p.t_min,{'numeric'},{'scalar','nonnegative','finite'});
     ref=p.F_max*[ones(3,1);option(p,'evaluation_reference_length',2)*ones(3,1)];
     fraction=option(p,'evaluation_reference_fraction',0.2);
-    % 原测试集保留：commands=[diag(fraction*ref),-diag(fraction*ref)];
-    % 仅测单轴会遗漏组间联动导致的同步/异步干扰差异。
+
     [dx,dy,dz]=ndgrid(-1:1,-1:1,-1:1); directions=[dx(:),dy(:),dz(:)]';
     directions=directions(:,any(directions,1)); directions=directions./vecnorm(directions);
     commands=fraction*diag(ref)*[directions,zeros(3,26);zeros(3,26),directions];
@@ -715,13 +705,13 @@ function report=Interference_Comparison(params,Ball,faults)
             err=norm((q.average-cmd)./ref)/norm(cmd./ref); item.CommandErrors(k)=err;
             valid=q.valid && max(abs(q.pulse-pulse))<=1e-8 && err<=1e-5;
             if any(cmd(4:6))
-                % 力矩指令造成平动力干扰。
-                item.ForceSamples=[item.ForceSamples,q.wrench_samples(1:3,:)]; %#ok<AGROW>
+
+                item.ForceSamples=[item.ForceSamples,q.wrench_samples(1:3,:)];
                 item.ForcePeak=max(item.ForcePeak,max(vecnorm(q.wrench_samples(1:3,:))));
                 item.EndForceImpulse=max(item.EndForceImpulse,norm(q.impulse(1:3)));
                 item.ForceCommandsValid=item.ForceCommandsValid && valid;
             else
-                item.TorqueSamples=[item.TorqueSamples,q.wrench_samples(4:6,:)]; %#ok<AGROW>
+                item.TorqueSamples=[item.TorqueSamples,q.wrench_samples(4:6,:)];
                 item.TorquePeak=max(item.TorquePeak,max(vecnorm(q.wrench_samples(4:6,:))));
                 item.EndTorqueImpulse=max(item.EndTorqueImpulse,norm(q.impulse(4:6)));
                 item.TorqueCommandsValid=item.TorqueCommandsValid && valid;
@@ -740,6 +730,7 @@ function report=Interference_Comparison(params,Ball,faults)
 end
 
 function text=Interference_Judgment(margin,commandsValid)
+    % 判断干扰是否超出控制能力。
     if ~margin.Known
         text='能力求解未完成';
     elseif ~commandsValid
@@ -754,9 +745,8 @@ function text=Interference_Judgment(margin,commandsValid)
 end
 
 function result=Interference_Directional_Margin(capability,samples,rows)
-% 对每个真实时段的反向干扰矢量求径向能力，不把不同时间的分量峰值拼接。
-% lambdaMax*(-interference) 在连续纯控制集合内；干扰/反向能力 = 1/lambdaMax。
-% 当前任务占用未扣除，因此这不是实际剩余补偿裕度或闭环稳定性证明。
+    % 计算干扰方向的控制裕度。
+
     validateattributes(samples,{'numeric'},{'nrows',3,'finite'});
     rows=rows(:)';
     scale=max([1;abs(capability.TheoryGenerators(:))]);
@@ -792,10 +782,8 @@ function result=Interference_Directional_Margin(capability,samples,rows)
 end
 
 function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment_Legacy(params,Ball,maxFaults,varargin)
-% 原点严格位于六维连续实际能力集合内部；不调用执行器或时序验证。
-% 独立分配集合凸：十二个纯轴方向正能力等价于原点内点。
-% 纯轴绑定组：每个正负方向任选一组，足够小的六轴组合总占空比<=1，
-% 从而覆盖原点邻域；同轴候选互斥不影响此局部结论。缺方向则不为内点。
+    % 执行旧版连续模型可重构判断。
+
     if nargin<3 || isempty(maxFaults), maxFaults=1; end
     n=size(Ball,2);
     validateattributes(maxFaults,{'numeric'},{'scalar','integer','>=',0,'<=',n});
@@ -833,7 +821,7 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment_Legacy(params,Ball
         Jc1(f,:)=[min(C(1:3,:),[],'all'),min(C(4:6,:),[],'all')];
         Jc2(f,:)=[max(C(1:3,:),[],'all'),max(C(4:6,:),[],'all')];
         Jc(f)=min(C./ref,[],'all');
-        % 保守六维欧氏邻域半径下界，不冒充最大内切球半径。
+
         if Invocation(f).origin_interior
             Invocation(f).normalized_neighborhood_bound=Jc(f)/sqrt(6);
         end
@@ -844,8 +832,8 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment_Legacy(params,Ball
         'JudgmentModel','continuous_origin_interior','NormalizedTolerance',1e-8);
 end
 
-
 function capability=Hardware_Analytic_Capability(params,Ball,faults)
+    % 解析计算硬件控制能力。
     if nargin<3, faults=[]; end
     n=size(Ball,2);
     validateattributes(Ball,{'numeric'},{'size',[6,n],'finite'});
@@ -860,8 +848,8 @@ function capability=Hardware_Analytic_Capability(params,Ball,faults)
 end
 
 function margin=Analytic_Zonotope_Margin(G)
-% Z=sum_i [0,g_i]。所有三维边界法向来自两条非平行生成向量的叉积。
-% 使用正负支撑距离，故故障后Z的中心偏离原点时仍适用。
+    % 由生成向量解析计算包络的原点裕度。
+
     margin=0;
     if size(G,2)<3, return; end
     scale=max([sum(max(G,0),2);sum(max(-G,0),2)]);
@@ -882,7 +870,8 @@ function margin=Analytic_Zonotope_Margin(G)
 end
 
 function capability=Switch_Envelope_Capability(params,Ball,faults,hardwareOnly)
-% 所有点均为额定推力下的0/1开关组合；凸包仅用于几何能力评价。
+    % 计算推力器开关组合的包络能力。
+
     if nargin<3, faults=[]; end
     if nargin<4, hardwareOnly=false; end
     n=size(Ball,2);
@@ -904,7 +893,7 @@ function capability=Switch_Envelope_Capability(params,Ball,faults,hardwareOnly)
     end
     points=double(states)*M';
     if hardwareOnly
-        % 此入口仍提供绘图点和三角面；优化仅调用hardware_margin。
+
         [forceMargin,forceFaces]=Switch_Hull_Margin(points(:,1:3),M(1:3,healthy));
         [torqueMargin,torqueFaces]=Switch_Hull_Margin(points(:,4:6),M(4:6,healthy));
     else
@@ -920,7 +909,8 @@ function capability=Switch_Envelope_Capability(params,Ball,faults,hardwareOnly)
 end
 
 function [margin,faces]=Switch_Hull_Margin(points,generators)
-% 精确凸包面距离，满三维且原点严格在内部时距离为正。
+    % 计算开关组合凸包的原点裕度。
+
     faces=zeros(0,3); margin=0;
     scale=max(abs(points),[],'all'); if isempty(scale) || scale==0, return; end
     normalized=points/scale;
@@ -941,8 +931,8 @@ function [margin,faces]=Switch_Hull_Margin(points,generators)
 end
 
 function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment(params,Ball,maxFaults,varargin)
-% 历史入口名兼容；当前判断只用理论硬件力/力矩投影凸包的原点裕度。
-% 六维能力仅作补充，不作为本次指定的两个三维包络判据的否决条件。
+    % 执行连续模型可重构判断。
+
     if nargin<3 || isempty(maxFaults), maxFaults=1; end
     n=size(Ball,2); validateattributes(maxFaults,{'numeric'},{'scalar','integer','>=',0,'<=',n});
     sets={[]};
@@ -970,8 +960,8 @@ function [Z,Jc1,Jc2,Jc,Jo,Jt,Jf]=Continuous_Reconfig_Judgment(params,Ball,maxFau
         hardware(f).worst_capacity=min(H./ref,[],'all');
         inv(f).axis_capacity=H; inv(f).axis_callable=H./ref>1e-8;
         inv(f).origin_interior=hardware(f).reconfigurable;
-        inv(f).policy_reconfigurable=hardware(f).reconfigurable; % 历史字段，仅兼容UI。
-        Jc(f)=min(H./ref,[],'all')/sqrt(6); % 归一化六维邻域保守下界，非判据。
+        inv(f).policy_reconfigurable=hardware(f).reconfigurable;
+        Jc(f)=min(H./ref,[],'all')/sqrt(6);
         inv(f).normalized_neighborhood_bound=Jc(f);
     end
     Z=struct('FaultSets',{sets},'Invocation',inv,'Hardware',hardware,'EnvelopeCases',{envelopes}, ...

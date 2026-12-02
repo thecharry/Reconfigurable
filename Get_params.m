@@ -1,20 +1,20 @@
-%% 参数设置
 function params = Get_params()
+    % 生成默认飞行器参数和初始推力器布局。
     R_earth = 6371e3;
     h_orbit = 400e3;
     mu = 3.986e14;
-    params.t_min = 0.02;% 最小脉宽
+    params.t_min = 0.02;
     params.F_max = 10;
     params.Num = 12;
-    params.T = 0.4;% 系统控制周期
+    params.T = 0.4;
     params.m = 3700;
     params.J = diag([10000, 6000, 13000]);
     params.n = sqrt(mu / (R_earth + h_orbit)^3);
     [params.B_all, params.r_all] = Thruster_config();
     [params.Z, ~, ~, params.Jc, params.Jo, params.Jt,params.Jf] = Reconfig_eval(params, params.B_all);
 
-    %% 推力器原布局
     function [B_all, r] = Thruster_config()
+        % 配置推力器参数。
         r = zeros(3, 12); d = zeros(3, 12);
         r(:,1) = [ 2;-0.6;   0]; d(:,1) = [-0.5; 0.866;  0];
         r(:,2) = [ 2; 0.6;   0]; d(:,2) = [-0.5;-0.866;  0];

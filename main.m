@@ -1,3 +1,7 @@
+% 启动同步后的可重构性设计软件。
+Run_RCDesigner;
+
+%{
 %% 原布局闭环仿真入口（不依赖历史优化数据）
 clear; clc; close all;
 params=Get_params();
@@ -9,3 +13,5 @@ log_orig.B_all=params.B_all;
 layout_set=struct('name','原布局','B',params.B_all,'r',params.r_all);
 Plot_results(log_orig,[],[],params,[],[],layout_set);
 % 新的遗传算法布局可在软件中导入、判断及仿真比较，不再固定加载旧结果。
+
+%}

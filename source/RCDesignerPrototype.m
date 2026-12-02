@@ -1,6 +1,6 @@
 classdef RCDesignerPrototype < matlab.apps.AppBase
+    % RC-Designer图形界面及各模块交互。
 
-    % Properties that correspond to app components
     properties (Access = public)
         UIFigure                        matlab.ui.Figure
         RootGrid                        matlab.ui.container.GridLayout
@@ -284,7 +284,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         StatusLabel                     matlab.ui.control.Label
     end
 
-
     properties (Access = private)
         ProjectRoot
         CurrentParams
@@ -299,12 +298,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         SimulationLog
         SimulationCaseViews = struct('Tab', {}, 'Grid', {}, 'Axes', {}, 'Rendered', {})
         AllocationFaultRows = []
-        % Runtime-only results tab. It is intentionally not part of the
-        % App Designer component model and is recreated by startupFcn.
-        SimulationActualVerificationTab       matlab.ui.container.Tab
-        SimulationActualVerificationGrid      matlab.ui.container.GridLayout
-        SimulationActualVerificationSummaryLabel matlab.ui.control.Label
-        SimulationActualVerificationTable     matlab.ui.control.Table
+
         LastParameterFile = ''
         ReportLines = {}
         LayoutEntries = struct('Name', {}, 'B', {}, 'r', {}, 'Kind', {})
@@ -313,16 +307,18 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         MetricsDiagnosticDynamicAxes = gobjects(0)
         SimulationPulseDynamicAxes = gobjects(0)
     end
-    
+
     methods (Access = private)
 
         function initializeApp(app)
+            % 初始化软件界面。
             app.ProjectRoot = app.resolveProjectRoot();
             addpath(app.ProjectRoot, '-begin');
-            app.createActualInvocationVerificationTab();
             app.wireCallbacks();
             app.refreshNavigationItems();
             app.loadDefaultState();
+            app.SimulationViewTabGroup.Children=[app.SimulationPositionTab;app.SimulationTrajectoryTab; ...
+                app.SimulationCommandTab;app.SimulationPulseTab];
             [navigationLabels, navigationTabs] = app.availableNavigationTabs();
             if ~isempty(navigationLabels)
                 app.NavigationList.Value = navigationLabels{1};
@@ -332,8 +328,9 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function projectRoot = resolveProjectRoot(app)
+            % 定位试用软件所在目录。
             sourcePath = fileparts(mfilename('fullpath'));
-            candidates = {pwd, fileparts(pwd), sourcePath, fileparts(sourcePath)};
+            candidates = {sourcePath, fileparts(sourcePath), pwd, fileparts(pwd)};
             projectRoot = pwd;
             for index = 1:numel(candidates)
                 candidate = candidates{index};
@@ -345,6 +342,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function [labels, tabs] = availableNavigationTabs(app)
+            % 获取可用的导航页面。
             candidates = { ...
                 '项目首页', 'HomeTab'; ...
                 '输入条件', 'ParameterTab'; ...
@@ -365,12 +363,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 if isempty(tab) || ~isvalid(tab)
                     continue;
                 end
-                labels{end + 1} = candidates{index, 1}; %#ok<AGROW>
-                tabs{end + 1} = tab; %#ok<AGROW>
+                labels{end + 1} = candidates{index, 1};
+                tabs{end + 1} = tab;
             end
         end
 
         function refreshNavigationItems(app)
+            % 刷新导航选项。
             [labels, ~] = app.availableNavigationTabs();
             app.NavigationList.Items = labels;
             if isempty(labels)
@@ -382,6 +381,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function navigateToPage(app, pageLabel)
+            % 切换到指定页面。
             [labels, tabs] = app.availableNavigationTabs();
             index = find(strcmp(labels, pageLabel), 1, 'first');
             if isempty(index)
@@ -395,10 +395,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function wireCallbacks(app)
+            % 绑定界面交互回调。
             app.NavigationList.ValueChangedFcn = createCallbackFcn(app, @NavigationListValueChanged, true);
             app.OpenButton.ButtonPushedFcn = createCallbackFcn(app, @OpenButtonPushed, true);
             app.ImportButton.ButtonPushedFcn = createCallbackFcn(app, @ImportButtonPushed, true);
-            app.Button1.ButtonPushedFcn = createCallbackFcn(app, @HelpButtonPushed, true);
+            app.Button1.ButtonPushedFcn = createCallbackFcn(app, @PrintResultsButtonPushed, true);
             app.Button2_2.ButtonPushedFcn = createCallbackFcn(app, @ResetParameterButtonPushed, true);
             app.Button2_4.ButtonPushedFcn = createCallbackFcn(app, @LoadParameterButtonPushed, true);
             app.NumericEditField1_2.ValueChangedFcn = createCallbackFcn(app, @LayoutBoundaryValueChanged, true);
@@ -413,9 +414,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.StartOptimizationButton_2.ButtonPushedFcn = createCallbackFcn(app, @EvaluateButtonPushed, true);
             app.MetricsEvaluateButton.ButtonPushedFcn = createCallbackFcn(app, @MetricsEvaluateButtonPushed, true);
             app.GenerateAllocationButton.ButtonPushedFcn = createCallbackFcn(app, @GenerateAllocationButtonPushed, true);
-%            app.AllocationModeDropDown_2.ValueChangedFcn = createCallbackFcn(app, @AllocationModeDropDownValueChanged, true);
-%            app.SimulationScheduleStartTimeField.ValueChangedFcn = createCallbackFcn(app, @SimulationScheduleWindowValueChanged, true);
-%            app.SimulationScheduleCycleCountField.ValueChangedFcn = createCallbackFcn(app, @SimulationScheduleWindowValueChanged, true);
+
             app.GenerateAllocationButton_2.ButtonPushedFcn = createCallbackFcn(app, @RunSimulationButtonPushed, true);
             conditionButtons = {'StartOptimizationButton_5', 'StartOptimizationButton_7', ...
                 'StartOptimizationButton_9', 'StartOptimizationButton_11'};
@@ -429,6 +428,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function loadDefaultState(app)
+            % 载入默认参数与界面状态。
             try
                 app.CurrentParams = Get_params();
             catch ME
@@ -463,12 +463,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.populateLayoutTable(app.CurrentB, app.CurrentR);
             app.drawLayout();
             app.updateAllocationStrategyTable([]);
-            app.updateActualInvocationVerification([]);
             app.updateReport("已载入默认参数和原始推力器布局。");
             app.setStatus('就绪｜已载入默认参数');
         end
 
         function populateParameterControls(app)
+            % 将参数填入界面控件。
             app.resetMetricsComparisonTabs();
             params = app.CurrentParams;
             app.MassField.Value = params.m;
@@ -494,9 +494,9 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.FmaxField_4.Value = 4000;
             app.FmaxField_4.Tooltip='两个安装面之间的完整距离X，安装坐标为±X/2，单位mm。';
             app.NumericEditField1_2.Value = 1200;
-            app.NumericEditField1_2.Tooltip='Y方向完整边界长度L，坐标范围为±L/2，单位mm。';
+            app.NumericEditField1_2.Tooltip='Y方向完整边界长度Y，坐标范围为±Y/2，单位mm。';
             app.NumericEditField2_4.Value = 1200;
-            app.NumericEditField2_4.Tooltip='Z方向完整边界长度W，坐标范围为±W/2，单位mm。';
+            app.NumericEditField2_4.Tooltip='Z方向完整边界长度Z，坐标范围为±Z/2，单位mm。';
             app.NumericEditField2_5.Value = 0;
             app.NumericEditField2_6.Value = 0;
             app.PositionStepField.Value = 1;
@@ -508,11 +508,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.FmaxField_5.Value = 1;
             app.FmaxField_6.Value = 1;
             app.MinPulseField_5.Value = 1000;
-%            app.AllocationModeDropDown_2.Value = '异步分时复用';
+
             app.syncAllocationStrategyControl();
         end
 
         function params = readParamsFromUI(app)
+            % 从界面读取输入参数。
             if isempty(app.CurrentParams)
                 params = Get_params();
             else
@@ -547,7 +548,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 params.B_all = app.ReferenceB;
                 params.r_all = app.ReferenceR;
             end
-            % 严格组契约随其布局保留，额定推力变化时更新物理归一化。
+
             if isstruct(app.OptimResult) && isfield(app.OptimResult,'feasible') && app.OptimResult.feasible && ...
                     isfield(app.OptimResult,'B_opt') && isfield(app.OptimResult,'constraints') && ...
                     all(isfield(app.OptimResult.constraints,{'x_face','pure_tolerance','min_axis_capacity','max_group_size'})) && ...
@@ -569,6 +570,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function value = paramOrDefault(app, params, fieldName, defaultValue)
+            % 读取参数或使用默认值。
             value = defaultValue;
             if isstruct(params) && isfield(params, fieldName) && ...
                     isnumeric(params.(fieldName)) && isscalar(params.(fieldName)) && ...
@@ -578,6 +580,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function populateLayoutTable(app, B, r)
+            % 将布局数据填入参数表。
             if isempty(B) || isempty(r)
                 return;
             end
@@ -586,8 +589,8 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function setLayoutTableData(app, numericData)
-            % UITable 的单一数值矩阵不能按列保存不同数据类型。
-            % 因此使用 cell 数组：第一列为真正的 uint32，其余列保持 double。
+            % 设置布局参数表数据。
+
             numericData=double(numericData(:,1:7));
             numericData(:,1)=round(numericData(:,1));
             directions=numericData(:,5:7); lengths=vecnorm(directions,2,2);
@@ -608,17 +611,18 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 tableData{row,1}=uint32(fullValues(row,1));
                 for col=2:9
                     value=fullValues(row,col);
-                    if abs(value)<.5*10^(-places(col)), value=0; end % 不显示负零。
+                    if abs(value)<.5*10^(-places(col)), value=0; end
                     tableData{row,col}=sprintf('%.*f',places(col),value);
                 end
             end
             app.LayoutTable.Data=tableData;
             app.LayoutTable.ColumnFormat=repmat({'char'},1,9);
-            % 显示文本与实际值分离；读取、保存、重新应用时不损失精度。
+
             app.LayoutTable.UserData=struct('FullValues',fullValues,'RenderedData',{tableData});
         end
 
         function places=stepDecimalPlaces(app,step)
+            % 根据精度计算显示小数位数。
             places=0;
             for count=0:12
                 scaled=step*10^count;
@@ -630,12 +634,14 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function ResolutionDisplayChanged(app,event)
+            % 更新精度变化后的数值显示。
             if isempty(app.LayoutTable.Data), return; end
             values=app.layoutTableNumericData();
             app.setLayoutTableData(values(:,1:7));
         end
 
         function data = layoutTableNumericData(app)
+            % 提取布局参数表的数值数据。
             rawData = app.LayoutTable.Data;
             if istable(rawData)
                 rawData = table2cell(rawData);
@@ -674,6 +680,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function [B, r] = readLayoutFromTable(app)
+            % 从参数表读取布局。
             data = app.layoutTableNumericData();
             r = data(:, 2:4)';
             d = data(:, 5:7)';
@@ -692,19 +699,22 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function drawLayout(app)
+            % 绘制当前布局。
             if isempty(app.CurrentB) || isempty(app.CurrentR)
                 return;
             end
             bodyHalfSize = app.currentBodyHalfSize();
             options = struct('BodyHalfSize', bodyHalfSize, ...
                 'BodyFaceColor', [0.8, 0.8, 0.8], ...
-                'BodyFaceAlpha', 0.18, 'BodyLineWidth', 1.6);
+                'BodyFaceAlpha', 0.18, 'BodyLineWidth', 1.6, ...
+                'ShowBodyAxes',false,'ThrusterLabelFontSize',14);
             RCPlotter.plotLayout3D( ...
                 app.LayoutAxes, app.CurrentB, app.CurrentR, options);
             app.validateLayout();
         end
 
         function bodyHalfSize = currentBodyHalfSize(app)
+            % 获取当前飞行器半尺寸。
             xHalf = 2;
             if ~isempty(app.CurrentR)
                 currentX = max(abs(app.CurrentR(1, :)));
@@ -718,10 +728,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function layoutSet = buildLayoutSet(app)
+            % 构建布局集合。
             layoutSet = app.buildCompatibleLayoutSet(3, size(app.CurrentB, 2));
         end
 
         function layoutSet = buildAllCompatibleLayoutSet(app, targetCount)
+            % 构建全部台数兼容的布局集合。
             if nargin < 2 || isempty(targetCount)
                 targetCount = size(app.CurrentB, 2);
             end
@@ -729,6 +741,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function layoutSet = buildCompatibleLayoutSet(app, maximumLayouts, targetCount)
+            % 构建台数兼容的布局集合。
             entries = app.LayoutEntries;
             if isempty(entries)
                 entries = struct('Name', '原布局', ...
@@ -752,6 +765,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function axesList = prepareDiagnosticAxes(app, layoutCount)
+            % 准备可诊断性绘图坐标轴。
             if layoutCount < 1
                 error('可诊断性页至少需要一个布局。');
             end
@@ -797,6 +811,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function axesList = prepareThrusterPulseAxes(app, thrusterCount)
+            % 准备推力器脉宽绘图坐标轴。
             if thrusterCount < 1
                 error('脉宽显示至少需要一台推力器。');
             end
@@ -838,6 +853,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function refreshLayoutDropDown(app, selectedName)
+            % 刷新布局下拉选项。
             if isempty(app.LayoutEntries)
                 names = {'原布局'};
                 selectedName = '原布局';
@@ -852,6 +868,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function updateLayoutSelectors(app, names, selectedName)
+            % 更新各模块布局选择控件。
             selectorNames = {'LayoutTemplateDropDown'};
             for selectorIndex = 1:numel(selectorNames)
                 propertyName = selectorNames{selectorIndex};
@@ -875,6 +892,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function selectedName = selectedLayoutName(app, selectorName)
+            % 获取当前选中布局名称。
             selectedName = app.LayoutTemplateDropDown.Value;
             if isprop(app, selectorName)
                 selector = app.(selectorName);
@@ -885,6 +903,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function layout = selectedJudgmentLayout(app)
+            % 获取可重构判断所选布局。
             selectedName = app.selectedLayoutName('LayoutTemplateDropDown');
             index = find(strcmp({app.LayoutEntries.Name}, selectedName), 1, 'first');
             if isempty(index)
@@ -895,6 +914,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function layout = selectedAllocationLayout(app)
+            % 获取调用策略所选布局。
             selectedName = app.selectedLayoutName('LayoutTemplateDropDown');
             index = find(strcmp({app.LayoutEntries.Name}, selectedName), 1, 'first');
             if isempty(index)
@@ -905,6 +925,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function layoutSet = buildComparisonLayoutSet(app, selectedLayout)
+            % 构建参与对比的布局集合。
             layoutSet = struct('name', '原布局', 'B', app.ReferenceB, 'r', app.ReferenceR);
             if ~strcmp(selectedLayout.name, '原布局')
                 layoutSet(end + 1) = selectedLayout;
@@ -912,6 +933,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function label = comparisonCaseLabel(app, layoutName, faultSet)
+            % 生成对比工况标签。
             if isempty(faultSet)
                 condition = '标况';
             else
@@ -922,6 +944,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function layout = selectedSimulationLayout(app)
+            % 获取闭环仿真所选布局。
             selectedName = app.selectedLayoutName('LayoutTemplateDropDown');
             index = find(strcmp({app.LayoutEntries.Name}, selectedName), 1, 'first');
             if isempty(index)
@@ -932,6 +955,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function name = addLayoutEntry(app, kind, B, r)
+            % 新增布局条目。
             [B, r] = app.normalizeLayoutData(B, r);
             switch lower(kind)
                 case 'imported'
@@ -958,6 +982,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function replaceOriginalLayout(app, B, r)
+            % 替换原布局数据。
             [B, r] = app.normalizeLayoutData(B, r);
             app.ReferenceB = B;
             app.ReferenceR = r;
@@ -974,6 +999,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function updateSelectedLayoutEntry(app)
+            % 更新当前选中布局条目。
             selected = app.LayoutTemplateDropDown.Value;
             index = find(strcmp({app.LayoutEntries.Name}, selected), 1, 'first');
             if isempty(index)
@@ -988,6 +1014,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function [B, r] = normalizeLayoutData(app, B, r)
+            % 规范布局数据格式。
             B = double(B);
             r = double(r);
             if size(r, 1) ~= 3 && size(r, 2) == 3
@@ -1016,6 +1043,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function [B, r, note] = readLayoutFile(app, filePath)
+            % 读取布局文件。
             note = "";
             [~, ~, ext] = fileparts(filePath);
             if strcmpi(ext, '.mat')
@@ -1071,6 +1099,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function validateLayout(app)
+            % 检查布局数据是否合法。
             if isempty(app.CurrentR)
                 return;
             end
@@ -1094,8 +1123,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
             isSeparated = minDistance <= 0 || actualMinDistance >= minDistance - 1e-9;
             isAngleValid = minAngleDeg <= 0 || actualMinAngleDeg >= minAngleDeg - 1e-9;
-            % 新版优化页已取消独立的约束状态灯；如果以后重新加入同名
-            % 组件，仍可直接恢复此处的可视化提示。
+
             if isprop(app, 'LayoutStatusLamp') && isprop(app, 'LayoutStatusLabel')
                 if isInside && isSeparated && isAngleValid
                     app.LayoutStatusLamp.Color = [0.2 0.65 0.4];
@@ -1110,6 +1138,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function simCfg = readSimulationConfig(app)
+            % 读取仿真配置。
             simCfg = struct();
             simCfg.r0 = app.parseVector(app.EditField1.Value, 3);
             simCfg.rt = app.parseVector(app.EditField2.Value, 3);
@@ -1122,8 +1151,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             simCfg.Kd_att = app.FmaxField_11.Value;
             simCfg.T_sim = app.SimulationTimeField.Value;
             simCfg.faulty_time = app.MinPulseField_5.Value;
-            % 零故障时不触发故障事件；故障时刻可以保留在输入框中，
-            % 但不能因为它落在仿真区间之外而阻止标况仿真。
+
             noFaultCase = app.requestedFaultCount() == 0;
             if ~noFaultCase && (~isfinite(simCfg.faulty_time) || simCfg.faulty_time < 0 || ...
                     simCfg.faulty_time > simCfg.T_sim)
@@ -1137,6 +1165,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function tableData = buildParameterFileTable(app)
+            % 生成参数文件表格。
             app.readParamsFromUI();
             params = app.CurrentParams;
             simCfg = app.readSimulationConfig();
@@ -1196,6 +1225,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function rows = addParameterRow(app, rows, moduleName, name, value, unit, description)
+            % 添加参数表格行。
             if isnumeric(value)
                 if isscalar(value)
                     valueText = sprintf('%.12g', value);
@@ -1211,6 +1241,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
 
         function [names, values, units, modules, descriptions] = ...
                 parameterFileColumns(app, tableData)
+            % 识别参数文件列。
             if isempty(tableData) || ~istable(tableData) || width(tableData) < 2
                 error('参数文件格式错误：至少需要参数名称和参数值两列。');
             end
@@ -1226,8 +1257,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             descriptionIndex = find(ismember(headers, lower(["description", ...
                 "说明", "含义"])), 1, 'first');
 
-            % 新格式为“模块-名称-数值-单位-说明”；旧格式仍按
-            % “Name-Value-Unit”读取，保证已有参数文件可以继续使用。
             if isempty(nameIndex) || isempty(valueIndex)
                 if width(tableData) >= 5
                     moduleIndex = 1;
@@ -1266,6 +1295,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function applyParameterFileTable(app, tableData)
+            % 应用参数文件中的设置。
             if isempty(tableData)
                 return;
             end
@@ -1328,18 +1358,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.setFaultCountControlValue(faultCondition);
             app.MinPulseField_5.Value = app.getParameterValue(names, values, ...
                 'fault_time', app.MinPulseField_5.Value);
-%{
-            reuseStrategy = app.getParameterText(names, values, ...
-                'reuse_strategy', app.AllocationModeDropDown_2.Value);
-            if any(strcmp(app.AllocationModeDropDown_2.Items, reuseStrategy))
-                app.AllocationModeDropDown_2.Value = reuseStrategy;
-            end
-%}
             sizeConvention=app.getParameterText(names,values,'installation_size_convention','half_length');
             if strcmp(sizeConvention,'full_length')
                 sizeFactor=1;
             elseif strcmp(sizeConvention,'half_length')
-                sizeFactor=2; % 旧文件保存半尺寸，显示时换成完整长度。
+                sizeFactor=2;
             else
                 error('未知安装尺寸口径：%s。',sizeConvention);
             end
@@ -1372,6 +1395,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function value=getLengthParameterMM(app,names,values,units,key,defaultValue)
+            % 读取以毫米表示的长度参数。
             index=find(names==string(key),1); value=defaultValue;
             if isempty(index), return; end
             value=app.toScalar(values(index),NaN);
@@ -1380,13 +1404,14 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             if unit=="mm" || unit=="毫米"
                 return;
             elseif unit=="m" || unit=="米" || unit=="" || (strcmp(key,'install_face_X') && any(unit==["个","面"]))
-                value=value*1000; % 旧文件未标单位时，这些字段原本均使用米。
+                value=value*1000;
             else
                 error('参数%s的长度单位须为mm或m。',key);
             end
         end
 
         function value = getParameterValue(app, names, values, key, defaultValue)
+            % 读取数值参数。
             textValue = app.getParameterText(names, values, key, '');
             if isempty(textValue)
                 value = defaultValue;
@@ -1396,6 +1421,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function textValue = getParameterText(app, names, values, key, defaultValue)
+            % 读取文本参数。
             index = find(names == string(key), 1, 'first');
             if isempty(index) || ismissing(values(index))
                 textValue = defaultValue;
@@ -1405,11 +1431,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function LoadParameterFile(app, filePath)
+            % 加载参数文件。
             [~, ~, ext] = fileparts(filePath);
             switch lower(ext)
                 case '.txt'
-                    % 明确指定制表符，避免含空单位或向量参数时被自动
-                    % 识别成空格分隔，导致一行被错误拆成十几列。
+
                     importOptions = detectImportOptions(filePath, ...
                         'FileType', 'text', 'Delimiter', '\t');
                     importOptions = setvartype(importOptions, ...
@@ -1439,6 +1465,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function lines = parameterTableToText(app, tableData, heading)
+            % 将参数表转换为文本。
             [names, values, units, modules, descriptions] = ...
                 app.parameterFileColumns(tableData);
             lines = [string(heading); "------------------------------"];
@@ -1446,8 +1473,8 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             for row = 1:height(tableData)
                 moduleName = strtrim(modules(row));
                 if moduleName ~= previousModule
-                    lines(end + 1, 1) = ""; %#ok<AGROW>
-                    lines(end + 1, 1) = "【" + moduleName + "】"; %#ok<AGROW>
+                    lines(end + 1, 1) = "";
+                    lines(end + 1, 1) = "【" + moduleName + "】";
                     previousModule = moduleName;
                 end
                 line = names(row) + " = " + values(row);
@@ -1458,14 +1485,15 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     line = line + "  - " + descriptions(row);
                 end
                 if strlength(strtrim(names(row))) > 0
-                    lines(end + 1, 1) = line; %#ok<AGROW>
+                    lines(end + 1, 1) = line;
                 else
-                    lines(end + 1, 1) = ""; %#ok<AGROW>
+                    lines(end + 1, 1) = "";
                 end
             end
         end
 
         function SaveParameterFile(app, filePath)
+            % 保存参数文件。
             tableData = app.buildParameterFileTable();
             [~, ~, ext] = fileparts(filePath);
             switch lower(ext)
@@ -1484,10 +1512,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function SaveButtonPushed(app, event)
+            % 处理保存按钮操作。
             app.SaveParameterButtonPushed(event);
         end
 
         function SaveParameterButtonPushed(app, event)
+            % 处理参数保存操作。
             [file, path] = uiputfile({'*.xlsx', 'Excel 工作簿 (*.xlsx)'; '*.txt', '文本文件 (*.txt)'; '*.csv', 'CSV 文件 (*.csv)'}, ...
                 '保存参数文件', fullfile(app.ProjectRoot, 'RCDesigner_parameters.xlsx'));
             if isequal(file, 0)
@@ -1501,6 +1531,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function ExportDataButtonPushed(app, event)
+            % 处理结果数据导出操作。
             [file, path] = uiputfile({'*.mat', 'MAT 数据文件 (*.mat)'; '*.csv', 'CSV 摘要文件 (*.csv)'}, ...
                 '导出设计数据', fullfile(app.ProjectRoot, 'RCDesigner_result.mat'));
             if isequal(file, 0)
@@ -1535,6 +1566,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function GenerateReportButtonPushed(app, event)
+            % 处理报告生成操作。
             [file, path] = uiputfile({'*.txt', '文本报告 (*.txt)'}, ...
                 '生成报告文本', fullfile(app.ProjectRoot, 'RCDesigner_report.txt'));
             if isequal(file, 0)
@@ -1563,19 +1595,20 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function faultSets = getFaultCases(app, params, faultValue, faultCount)
+            % 获取故障工况集合。
             if nargin < 3
                 faultValue = app.FmaxField_6.Value;
             end
             if nargin < 4 || isempty(faultCount)
                 faultCount = app.requestedFaultCount(params.Num);
             end
-            % 零台故障优先于故障编号，旧编号不会影响标况计算。
+
             if faultCount == 0
                 faultSets = {[]};
                 return;
             end
             rawFaults = app.parseVector(faultValue, []);
-            % 编号 0 表示标况和每一台单故障，与故障台数无关。
+
             if isscalar(rawFaults) && rawFaults == 0
                 faultSets = [{[]}, num2cell(1:params.Num)];
                 return;
@@ -1597,19 +1630,8 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             faultSets = mat2cell(combs, ones(size(combs, 1), 1), faultCount);
         end
 
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                 'PolicyReconfigurable', false, 'Conclusion', '');
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                     isReconfig = forceMargin > 1e-8 && torqueMargin > 1e-8 && ...
-%                         jointMargin > 1e-8 && policyReconfigurable;
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                     if isReconfig
-%                         item.Conclusion = '可重构';
-%                     elseif forceMargin > 1e-8 && torqueMargin > 1e-8 && jointMargin > 1e-8
-%                         item.Conclusion = '调用策略不可重构';
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                         item.Conclusion = '不可重构';
         function results = evaluateReconfigJudgment(app, layoutName, B, params, faultSets)
+            % 执行可重构性判断计算。
             layoutParams = params;
             layoutParams.Num = size(B, 2);
             layoutParams.evaluation_model = 'hardware_judgment';
@@ -1646,28 +1668,19 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     item.HardwareForce = Z.Hardware(row).force_capacity;
                     item.HardwareTorque = Z.Hardware(row).torque_capacity;
                     item.AxisCount = nnz(Z.Invocation(row).axis_callable);
-%                     item.StrictCount = nnz(Z.Invocation(row).strict_equal_axis);
-%                     item.ReferencePass = 100*Z.Invocation(row).reference_pass_rate;
-%                     if isReconfig && Z.Invocation(row).reference_commands_callable
-%                         item.Conclusion = '12向及参考指令通过';
-%                     elseif isReconfig
-%                         item.Conclusion = '12向可用；参考指令未全通过';
-%                     elseif Z.Hardware(row).reconfigurable
-%                         item.Conclusion = '硬件可用；策略12向未证实';
-%                     else
-%                         item.Conclusion = '硬件纯轴能力不足';
-%                     end
+
                     if isReconfig
                         item.Conclusion = '可重构';
                     else
                         item.Conclusion = '不可重构';
                     end
-                    results(end + 1, 1) = item; %#ok<AGROW>
+                    results(end + 1, 1) = item;
                 end
             end
         end
 
         function row = findFaultSetRow(app, allFaultSets, faultSet)
+            % 查找指定故障集合对应的数据行。
             row = [];
             for index = 1:numel(allFaultSets)
                 candidate = sort(allFaultSets{index});
@@ -1679,6 +1692,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function text = faultSetText(app, faultSet)
+            % 将故障集合转换为文本。
             if isempty(faultSet)
                 text = '标况';
             else
@@ -1686,38 +1700,27 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%             % The current judgment table has five visible columns. Keep
-%             % text values as character vectors because R2023b UITable does
-%             % not accept string scalars inside a mixed cell array.
-%             data = cell(numel(results), 5);
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                 data(index, :) = {results(index).FaultSet, ...
-%                     results(index).JcForce, results(index).JcTorque, ...
-%                     results(index).Jc6D, results(index).Conclusion};
         function data = judgmentToCell(app, results)
-% 原十列表格保留：data = cell(numel(results), 10);
+            % 将判断结果转换为表格数据。
+
             data = cell(numel(results), 4);
             for index = 1:numel(results)
                 r = results(index);
-% 原列保留：r.HardwareForce,r.HardwareTorque,r.AxisCount,r.StrictCount,r.ReferencePass,r.Conclusion
+
                 data(index,:) = {r.FaultSet,r.HardwareForce,r.HardwareTorque,r.Conclusion};
             end
         end
 
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                 rowNumbers = find(contains(conclusions, "不可重构"));
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%         function result = evaluateLayoutSummary(app, name, B, params, faultLevel)
         function highlightUnreconfigurableRows(app, results)
-            % 每次判断后重新生成样式，避免切换故障条件时旧行仍被标红。
+            % 突出显示不可重构工况行。
+
             try
                 removeStyle(app.EvaluationTable);
                 if isempty(results)
                     return;
                 end
                 conclusions = string({results.Conclusion});
-% 原判据：rowNumbers = find(~strcmp(conclusions, "12向及参考指令通过"));
+
                 rowNumbers = find(~[results.PolicyReconfigurable]);
                 if isempty(rowNumbers)
                     return;
@@ -1728,56 +1731,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     'FontWeight', 'bold');
                 addStyle(app.EvaluationTable, warningStyle, 'row', rowNumbers);
             catch
-                % 个别旧版MATLAB不支持表格样式时，不影响判断数据本身显示。
+
             end
         end
 
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%             [~, Jc1, ~, Jc, Jo, Jt, Jf] = Reconfig_eval(layoutParams, B, faultLevel);
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%             result.Score = result.Jc + 0.1 * result.Jo + result.Jt - 0.01 * result.Jf;
-%{
-        function result = evaluateLayoutSummary(app, name, B, params, faultLevel, faultCases)
-            layoutParams = params;
-            layoutParams.Num = size(B, 2);
-            if faultLevel > layoutParams.Num
-                error('故障数量不能大于布局“%s”的推力器总数。', char(name));
-            end
-            [Z, Jc1, ~, Jc, Jo, Jt, Jf] = Reconfig_eval(layoutParams, B, faultLevel);
-            rows=1:numel(Z.FaultSets);
-            if nargin>=6
-                rows=[];
-                for i=1:numel(faultCases)
-                    rows(end+1)=app.findFaultSetRow(Z.FaultSets,faultCases{i}); %#ok<AGROW>
-                end
-            end
-            Jc=Jc(rows); Jc1=Jc1(rows,:); Jo=Jo(rows); Jt=Jt(rows); Jf=Jf(rows);
-            Z.SelectedRows=rows;
-            result = struct();
-            result.Name = char(name);
-            result.Jc = min(Jc);
-            result.JcForce = min(Jc1(:, 1));
-            result.JcTorque = min(Jc1(:, 2));
-            result.Jo = min(Jo);
-            result.Jt = mean(Jt);
-            result.Jf = mean(Jf);
-            result.Score = NaN; % 不同量纲相加不是可重构判据。
-            result.PolicyEvaluation = Z;
-        end
-
-%}
-%{
         function data = summaryToCell(app, summaries)
-            data = cell(numel(summaries), 6);
-            for index = 1:numel(summaries)
-                data(index, :) = {summaries(index).Name, summaries(index).Jc, ...
-                    summaries(index).Jo, summaries(index).Jt, summaries(index).Jf, ...
-                    summaries(index).Score};
-            end
-        end
-
-%}
-        function data = summaryToCell(app, summaries)
+            % 将汇总结果转换为表格数据。
             data=cell(numel(summaries),4);
             for index=1:numel(summaries)
                 data(index,:)={summaries(index).Name,summaries(index).JcForce, ...
@@ -1786,6 +1745,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function updateAllocationStrategyTable(app, strategy)
+            % 更新调用策略表格。
             if isempty(strategy)
                 axesText = repmat({'+X'; '-X'; '+Y'; '-Y'; '+Z'; '-Z'}, 2, 1);
                 types = [repmat({'轨道控制'}, 6, 1); repmat({'姿态控制'}, 6, 1)];
@@ -1798,15 +1758,19 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             if ~isfield(strategy, 'FaultRows')
                 strategy.FaultRows = false(size(strategy.Data, 1), 1);
             end
+            if ~isfield(strategy,'FaultCells')
+                strategy.FaultCells=repmat(strategy.FaultRows(:),1,size(strategy.Data,2));
+            end
             app.AllocationStrategyTable.ColumnName = strategy.ColumnNames;
             app.AllocationStrategyTable.ColumnWidth = ...
                 [{130}, repmat({'auto'}, 1, numel(strategy.ColumnNames) - 1)];
             app.AllocationStrategyTable.Data = strategy.Data;
             app.AllocationFaultRows = strategy.FaultRows;
-            app.applyAllocationControlColors();
+            app.applyAllocationControlColors(strategy.FaultCells);
         end
 
         function strategy = buildAllocationStrategyComparison(app, params, layoutSet, faultCases)
+            % 生成调用策略对比数据。
             if ~iscell(faultCases), faultCases = {faultCases}; end
             strategy = [];
             for caseIndex = 1:numel(faultCases)
@@ -1817,24 +1781,28 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     else
                         condition = ['故障', app.faultSetText(faultCases{caseIndex})];
                     end
-                    % Keep the requested 5/9-column contract in all-fault mode.
-                    % A full-width section row identifies each 12-row case block.
+
                     heading = repmat({''}, 1, numel(caseResult.ColumnNames));
                     heading{1} = condition;
                     caseResult.Data = [heading; caseResult.Data];
                     caseResult.FaultRows = [false; caseResult.FaultRows(:)];
+                    caseResult.FaultCells=[false(1,size(caseResult.Data,2));caseResult.FaultCells];
                 end
                 if isempty(strategy)
                     strategy = caseResult;
                 else
-                    strategy.Data = [strategy.Data; caseResult.Data]; %#ok<AGROW>
-                    strategy.FaultRows = [strategy.FaultRows; caseResult.FaultRows]; %#ok<AGROW>
+                    strategy.Data = [strategy.Data; caseResult.Data];
+                    strategy.FaultRows = [strategy.FaultRows; caseResult.FaultRows];
+                    strategy.FaultCells=[strategy.FaultCells;caseResult.FaultCells];
                 end
             end
         end
 
-        function applyAllocationControlColors(app)
+        function applyAllocationControlColors(app,varargin)
+            % 设置调用策略表格行颜色。
             removeStyle(app.AllocationStrategyTable);
+            app.AllocationStrategyTable.RowStriping='off';
+            app.AllocationStrategyTable.BackgroundColor=[1 1 1];
             data = app.AllocationStrategyTable.Data;
             if isempty(data), return; end
             controlTypes = string(data(:, 1));
@@ -1843,15 +1811,20 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 addStyle(app.AllocationStrategyTable, ...
                     uistyle('BackgroundColor', [0.90 0.91 0.92]), 'row', attitudeRows);
             end
-            faultRows = find(app.AllocationFaultRows);
-            if ~isempty(faultRows)
-                addStyle(app.AllocationStrategyTable, ...
-                    uistyle('BackgroundColor', [1 0.83 0.83], ...
-                    'FontColor', [0.78 0.04 0.04]), 'row', faultRows);
+            faultStyle=uistyle('FontColor',[0.78 0.04 0.04]);
+            if ~isempty(varargin)
+                [faultRows,faultColumns]=find(varargin{1});
+                if ~isempty(faultRows)
+                    addStyle(app.AllocationStrategyTable,faultStyle,'cell',[faultRows,faultColumns]);
+                end
+            else
+                faultRows=find(app.AllocationFaultRows);
+                if ~isempty(faultRows),addStyle(app.AllocationStrategyTable,faultStyle,'row',faultRows);end
             end
         end
 
         function resetSimulationComparisonViews(app)
+            % 重置仿真对比视图。
             groups = {app.SimulationPositionCaseTabGroup, app.SimulationCommandCaseTabGroup, ...
                 app.SimulationTrajectoryCaseTabGroup, app.SimulationPulseCaseTabGroup};
             for index = 1:numel(groups)
@@ -1872,8 +1845,8 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function plotSimulationResult(app, logs, labels, varargin)
-            % 兼容旧版调用签名 (stateLogs,stateLabels,faultLogs,faultLabels)。
-            % 新版直接传入按布局/工况展开的 logs 与 labels。
+            % 绘制仿真结果。
+
             if numel(varargin) >= 2 && iscell(varargin{1}) && iscell(varargin{2})
                 logs = varargin{1};
                 labels = varargin{2};
@@ -1925,13 +1898,14 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
             app.SimulationViewTabGroup.Children = [ ...
                 app.SimulationPositionTab; app.SimulationTrajectoryTab; ...
-                app.SimulationCommandTab; app.SimulationPulseTab; app.SimulationActualVerificationTab];
+                app.SimulationCommandTab; app.SimulationPulseTab];
             for viewIndex = 1:4
                 app.renderSimulationCase(viewIndex, 1);
             end
         end
 
         function renderSimulationCase(app, viewIndex, caseIndex)
+            % 绘制指定仿真工况。
             if isempty(app.SimulationCaseViews) || isempty(app.SimulationLog), return; end
             caseView = app.SimulationCaseViews(viewIndex, caseIndex);
             if caseView.Rendered, return; end
@@ -1985,239 +1959,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     options.UseControlHistory = true;
                     options.LayoutName = '';
                     RCPlotter.plotThrusterPulseWidths(axesList, logData, options);
-%{
-                case 5
-                    options.ControlPeriod = logData.Control_Period;
-                    options.StartTime = app.SimulationScheduleStartTimeField.Value;
-                    options.CycleCount = app.SimulationScheduleCycleCountField.Value;
-                    options.Title = '推力器调用时序';
-                    RCPlotter.plotThrusterSchedule(axesList, logData, options);
-%}
             end
             caseView.Rendered = true;
             app.SimulationCaseViews(viewIndex, caseIndex) = caseView;
         end
 
-        function createActualInvocationVerificationTab(app)
-            % 在闭环结果区动态创建实际调用效果表，避免它依赖设计期的固定验证指令。
-            if ~isempty(app.SimulationActualVerificationTab) && ...
-                    isvalid(app.SimulationActualVerificationTab)
-                return;
-            end
-            app.SimulationActualVerificationTab = ...
-                uitab(app.SimulationViewTabGroup);
-            app.SimulationActualVerificationTab.Title = '实际干扰对比';
-            app.SimulationActualVerificationGrid = uigridlayout( ...
-                app.SimulationActualVerificationTab);
-            app.SimulationActualVerificationGrid.ColumnWidth = {'1x'};
-            app.SimulationActualVerificationGrid.RowHeight = {36, '1x'};
-            app.SimulationActualVerificationGrid.Padding = [12 12 12 12];
-            app.SimulationActualVerificationSummaryLabel = uilabel( ...
-                app.SimulationActualVerificationGrid);
-            app.SimulationActualVerificationSummaryLabel.FontWeight = 'bold';
-            app.SimulationActualVerificationSummaryLabel.FontColor = ...
-                [0.10 0.27 0.42];
-            app.SimulationActualVerificationSummaryLabel.Layout.Row = 1;
-            app.SimulationActualVerificationSummaryLabel.Layout.Column = 1;
-            app.SimulationActualVerificationTable = uitable( ...
-                app.SimulationActualVerificationGrid);
-            app.SimulationActualVerificationTable.ColumnWidth = 'auto';
-            app.SimulationActualVerificationTable.RowName = {};
-            app.SimulationActualVerificationTable.Layout.Row = 2;
-            app.SimulationActualVerificationTable.Layout.Column = 1;
-            app.updateActualInvocationVerification([]);
-            app.SimulationViewTabGroup.Children = [ ...
-                app.SimulationPositionTab; app.SimulationTrajectoryTab; ...
-                app.SimulationCommandTab; app.SimulationPulseTab; app.SimulationActualVerificationTab];
-        end
-
-        function updateActualInvocationVerification(app, verification)
-            if isempty(verification)
-                app.SimulationActualVerificationSummaryLabel.Text = ...
-                    '等待闭环仿真';
-                app.SimulationActualVerificationTable.ColumnName = { ...
-                    '工况', '标况平均相对控制残差', ...
-                    '故障后平均相对控制残差', '轨控最大干扰力矩', ...
-                    '姿控最大干扰力', '脉宽超控制周期次数'};
-                app.SimulationActualVerificationTable.Data = { ...
-                    '等待仿真', '-', '-', '-', '-', '-'};
-                return;
-            end
-            app.SimulationActualVerificationSummaryLabel.Text = ...
-                verification.Summary;
-            app.SimulationActualVerificationTable.ColumnName = ...
-                verification.ColumnNames;
-            app.SimulationActualVerificationTable.Data = verification.Data;
-            app.SimulationActualVerificationSummaryLabel.Tooltip = [ ...
-                '三策略均比较实际输出在请求力/力矩方向之外的瞬时分量（含多轴分时波动）。', ...
-                '超限：任一轴方向外分量超过该策略空闲健康成员的反向纯轴连续补偿能力。', ...
-                '异步故障按逐轴伪逆和逐台截取计算单轴补偿；不代表任意多轴补偿能力。', ...
-                '方向外分量包含正常多轴分时波动；沿指令方向的欠控制须看控制残差。', ...
-                '连续超限计一次，时间按喷气事件区间累计；不代表闭环不可控。', ...
-                '能力不含最小脉宽及未来排程限制，未确定区间不计为已通过。'];
-        end
-
-        function verification = buildActualInvocationVerification(~, ...
-                matrixConf, logs, labels)
-            % 只统计实际闭环结果；故障工况的指标从故障时刻开始计算。
-            rowCount = numel(logs);
-            data = cell(rowCount, 14);
-            for caseIndex = 1:rowCount
-                logData = logs{caseIndex};
-                cycleCount = min([numel(logData.Control_Time), ...
-                    size(logData.Requested_Wrench_History, 2), ...
-                    size(logData.Actual_Wrench_History, 2)]);
-                if cycleCount < 1
-                    data(caseIndex, :) = {labels{caseIndex}, '-', '-', ...
-                        '-', '-', 0, '-', '-', '-', '-', '-', '-', '-', '未评估'};
-                    continue;
-                end
-
-                requested = logData.Requested_Wrench_History(:, 1:cycleCount);
-                actual = logData.Actual_Wrench_History(:, 1:cycleCount);
-                if iscell(matrixConf)
-                    caseMatrix = matrixConf{caseIndex};
-                else
-                    caseMatrix = matrixConf;
-                end
-                rowScale = max(abs(caseMatrix), [], 2);
-                rowScale(rowScale < 1e-12) = 1;
-                requestedMagnitude = sqrt(sum( ...
-                    bsxfun(@rdivide, requested, rowScale).^2, 1));
-                residualMagnitude = sqrt(sum( ...
-                    bsxfun(@rdivide, requested - actual, rowScale).^2, 1));
-                activeCycles = requestedMagnitude > 1e-9;
-                isFaultCase = isfield(logData, 'faulty_thrusters') && ...
-                    ~isempty(logData.faulty_thrusters);
-                if isfield(logData,'configured_faults')
-                    isFaultCase=~isempty(logData.configured_faults);
-                end
-                evaluatedCycles = true(1, cycleCount);
-                if isFaultCase && isfield(logData, 'faulty_time')
-                    evaluatedCycles = logData.Control_Time(1:cycleCount) >= ...
-                        logData.faulty_time;
-                end
-                residualCycles = activeCycles & evaluatedCycles;
-                nominalResidualText = '-';
-                faultResidualText = '-';
-                if any(residualCycles)
-                    meanResidual = mean(residualMagnitude(residualCycles) ./ ...
-                        requestedMagnitude(residualCycles));
-                    if isFaultCase
-                        faultResidualText = sprintf('%.3e', meanResidual);
-                    else
-                        nominalResidualText = sprintf('%.3e', meanResidual);
-                    end
-                end
-
-                isJoint = isfield(logData, 'Alloc_Mode_History') && ...
-                    any(strcmpi(string(logData.Alloc_Mode_History(1:cycleCount)), ...
-                    'joint_optimization'));
-                if isJoint
-                    orbitCrossTorqueText = '联合优化';
-                    attitudeCrossForceText = '联合优化';
-                else
-                    controlPeriod = max(logData.Control_Period, eps);
-                    orbitWrench = caseMatrix * ...
-                        (logData.Pulse_Orbit_History(:, 1:cycleCount) / controlPeriod);
-                    attitudeWrench = caseMatrix * ...
-                        (logData.Pulse_Att_History(:, 1:cycleCount) / controlPeriod);
-                    orbitCrossTorque = sqrt(sum(orbitWrench(4:6, :).^2, 1));
-                    attitudeCrossForce = sqrt(sum(attitudeWrench(1:3, :).^2, 1));
-                    if any(evaluatedCycles)
-                        orbitCrossTorqueText = sprintf('%.3e N m', ...
-                            max(orbitCrossTorque(evaluatedCycles)));
-                        attitudeCrossForceText = sprintf('%.3e N', ...
-                            max(attitudeCrossForce(evaluatedCycles)));
-                    else
-                        orbitCrossTorqueText = '-';
-                        attitudeCrossForceText = '-';
-                    end
-                end
-
-                if isfield(logData, 'Raw_Max_Pulse_History')
-                    rawMaxPulse = logData.Raw_Max_Pulse_History(1:cycleCount);
-                else
-                    rawMaxPulse = max(logData.Pulse_Command_History(:, ...
-                        1:cycleCount), [], 1);
-                end
-                rawPulseOverPeriodCount = sum(rawMaxPulse(evaluatedCycles) > ...
-                    logData.Control_Period + 1e-9);
-                extra={'-','-','-','-','-','-','-'};
-                if isfield(logData,'Actual_Interference')
-                    stats=logData.Actual_Interference.nominal;
-                    if isFaultCase, stats=logData.Actual_Interference.fault; end
-                    if stats.evaluated_duration>0
-                        extra={sprintf('%.3e N',stats.peak_force),sprintf('%.3e N m',stats.peak_torque), ...
-                            stats.force_count,stats.force_duration,stats.torque_count, ...
-                            stats.torque_duration,stats.unknown_duration};
-                    else
-                        extra={'未进入该工况','未进入该工况','-','-','-','-','-'};
-                    end
-                end
-                tableStatus='未记录';
-                if isJoint
-                    tableStatus='联合分配（全部健康推力器可用）';
-                elseif isFaultCase && isfield(logData,'Alloc_Mode_History') && ...
-                        any(strcmpi(string(logData.Alloc_Mode_History(1:cycleCount)),'asynchronous_time_division'))
-                    tableStatus='故障后全轴同向效率伪逆分配';
-                elseif isfield(logData,'Table_Selection_History')
-                    used=logData.Table_Selection_History(evaluatedCycles);
-                    flags={};
-                    for ti=1:numel(used)
-                        diag=used{ti}; if isempty(diag), continue; end
-                        if ~diag.valid
-                            text='调用表不可行';
-                            if ~strcmp(diag.status,'infeasible'), text='选组未确定'; end
-                            if isfinite(diag.minimum_required_max_axis_reuse)
-                                text=sprintf('%s（至少复用%d轴）',text,diag.minimum_required_max_axis_reuse);
-                            end
-                        elseif ~diag.complete_directions
-                            text='部分方向有纯控制组，其余方向不可调用';
-                        else
-                            text='12向纯控制组可用（不要求全台覆盖）';
-                            if isfield(diag,'priority_tiers') && any(diag.priority_tiers(:)>=2)
-                                text='12向调用组可用（含周期平均备用）';
-                            end
-                        end
-                        flags{end+1}=text; %#ok<AGROW>
-                    end
-                    if ~isempty(flags), tableStatus=strjoin(unique(flags,'stable'),'；'); end
-                end
-                data(caseIndex, :) = [{labels{caseIndex}, nominalResidualText, ...
-                    faultResidualText, orbitCrossTorqueText, ...
-                    attitudeCrossForceText, rawPulseOverPeriodCount},extra,{tableStatus}];
-            end
-            verification.Data = data;
-            verification.ColumnNames = {'工况', '标况平均相对控制残差', ...
-                '故障后平均相对控制残差', '轨控最大干扰力矩', ...
-                '姿控周期平均干扰力峰值', '脉宽超控制周期次数', ...
-                '瞬时方向外干扰力峰值','瞬时方向外干扰力矩峰值', ...
-                '干扰力超限次数','干扰力超限累计时间(s)', ...
-                '干扰力矩超限次数','干扰力矩超限累计时间(s)','能力未确定时间(s)','调用表状态'};
-            verification.ColumnNames{4}='轨控周期平均干扰力矩峰值';
-            verification.Summary = '实际干扰对比';
-        end
-
-%{
-        function refreshSimulationSchedulePlot(app)
-            if isempty(app.SimulationLog) || isempty(app.SimulationCaseViews), return; end
-            app.SimulationScheduleCycleCountField.Value = ...
-                max(1, round(app.SimulationScheduleCycleCountField.Value));
-            for caseIndex = 1:size(app.SimulationCaseViews, 2)
-                app.SimulationCaseViews(5, caseIndex).Rendered = false;
-            end
-            selected = app.SimulationScheduleCaseTabGroup.SelectedTab;
-            for caseIndex = 1:size(app.SimulationCaseViews, 2)
-                if isequal(app.SimulationCaseViews(5, caseIndex).Tab, selected)
-                    app.renderSimulationCase(5, caseIndex);
-                    break;
-                end
-            end
-        end
-
-%}
         function logData = runClosedloopCase(app, params, B, simCfg, faultSet)
+            % 运行指定工况的闭环仿真。
             layoutParams = params;
             layoutParams.Num = size(B, 2);
             layoutParams.B_all = B;
@@ -2227,6 +1975,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function [faultSets, labels] = simulationFaultCases(app, ~, configuredFaultCases)
+            % 获取仿真故障工况。
             faultSets = {[]};
             labels = {'标况'};
             for index = 1:numel(configuredFaultCases)
@@ -2234,12 +1983,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 if isempty(faultSet) || ~isempty(app.findFaultSetRow(faultSets, faultSet))
                     continue;
                 end
-                faultSets{end + 1} = faultSet; %#ok<AGROW>
-                labels{end + 1} = ['故障', app.faultSetText(faultSet)]; %#ok<AGROW>
+                faultSets{end + 1} = faultSet;
+                labels{end + 1} = ['故障', app.faultSetText(faultSet)];
             end
         end
 
         function faultNumbers = selectedSummaryFaultNumbers(app, maximumFaults)
+            % 获取汇总对比所选故障数量。
             faultCount = app.requestedFaultCount(maximumFaults);
             rawFaults = app.parseVector(app.FmaxField_6.Value, []);
             if faultCount == 0
@@ -2252,10 +2002,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function faultLevel = getFaultLevel(app)
+            % 获取故障数量设置。
             faultLevel = app.requestedFaultCount();
         end
 
         function [faultyIndices, faultCases] = selectedMetricsFaultSet(app, maximumIndex)
+            % 获取指标评价所选故障集合。
             expectedCount = app.requestedFaultCount(maximumIndex);
             rawFaults = app.parseVector(app.FmaxField_6.Value, []);
             if expectedCount == 0 || (isscalar(rawFaults) && rawFaults == 0)
@@ -2281,6 +2033,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function mode = mapAllocationMode(~, displayMode)
+            % 映射调用策略模式。
             switch char(string(displayMode))
                 case '异步分时复用'
                     mode = 'asynchronous_time_division';
@@ -2294,33 +2047,36 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function syncAllocationStrategyControl(app)
-            % 分配策略固定为最简主备，输入条件页只保留可切换的复用策略。
+            % 同步调用策略控件设置。
+
         end
 
         function AllocationModeDropDownValueChanged(app, event)
+            % 处理调用策略选择变化。
             app.syncAllocationStrategyControl();
             app.ReconfigJudgmentResult = [];
             app.EvaluationResult = [];
             app.EvaluationTable.Data = {};
             app.JudgmentSummaryTable.Data = {};
-%            app.SingleFaultTable.Data = {};
-%             app.PolicyDetailTable.Data = {};
-%             app.PolicyInfoLabel.Text = '调用策略已改变，请重新评价。';
+
             app.resetMetricsComparisonTabs();
-%            app.SingleFaultInfoLabel.Text = '调用策略已改变，请重新运行判断和评价。';
+
             app.setStatus('调用策略已改变：旧评价已清除，请重新计算。');
         end
 
         function value = faultCountControlValue(app)
+            % 读取故障台数控件值。
             value = sprintf('%d', max(0, round(app.FmaxField_5.Value)));
         end
 
         function setFaultCountControlValue(app, value)
+            % 设置故障台数控件值。
             count = app.toScalar(value, 1);
             app.FmaxField_5.Value = max(0, round(count));
         end
 
         function faultCount = requestedFaultCount(app, maximumFaults)
+            % 获取请求的故障数量。
             rawValue = strtrim(app.faultCountControlValue());
             switch rawValue
                 case {'单台故障', '1台故障'}
@@ -2345,6 +2101,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function text = faultConditionText(app)
+            % 生成故障条件说明。
             faultCount = app.requestedFaultCount();
             rawFaults = app.parseVector(app.FmaxField_6.Value, []);
             if faultCount == 0
@@ -2357,6 +2114,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function indices = parseIndexList(app, value)
+            % 解析推力器编号列表。
             nums = app.parseVector(value, []);
             nums = nums(:)';
             nums = nums(nums >= 1 & floor(nums) == nums);
@@ -2364,6 +2122,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function vec = parseVector(app, value, expectedLength)
+            % 解析向量输入。
             if isnumeric(value)
                 vec = value(:);
             else
@@ -2380,6 +2139,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function range = parseMathRange(app, value, fieldLabel)
+            % 解析数值范围表达式。
             textValue = char(string(value));
             textValue = strrep(textValue, '[', ' ');
             textValue = strrep(textValue, ']', ' ');
@@ -2396,6 +2156,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function value = parseMathScalar(app, inputText, fieldLabel)
+            % 解析标量表达式。
             token = lower(strtrim(char(string(inputText))));
             token = strrep(token, 'π', 'pi');
             token = strrep(token, '*', '');
@@ -2418,6 +2179,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function value = toScalar(app, value, defaultValue)
+            % 将输入转换为标量。
             vec = app.parseVector(value, []);
             if isempty(vec)
                 value = defaultValue;
@@ -2427,15 +2189,18 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function setBusy(app, message)
+            % 设置界面忙碌状态。
             app.setStatus(message);
             drawnow;
         end
 
         function setStatus(app, message)
+            % 更新底部状态提示。
             app.StatusLabel.Text = char(message);
         end
 
         function cfg = readGASettings(app)
+            % 读取遗传算法设置。
             cfg=struct('x_face',app.FmaxField_4.Value/2000, ...
                 'population_size',round(app.PopulationField.Value), ...
                 'max_generations',round(app.GenerationField_3.Value), ...
@@ -2448,6 +2213,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function setOptimizationControls(app, enabled)
+            % 设置优化控件的可用状态。
             value=matlab.lang.OnOffSwitchState(enabled);
             controls={'StartOptimizationButton_3','DropDown1','PopulationField','GenerationField_3', ...
                 'FunctionToleranceField','PositionStepField','AngleStepField', ...
@@ -2457,11 +2223,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function releaseOptimization(app)
+            % 恢复优化结束后的界面状态。
             if ~isvalid(app), return; end
             app.OptimizationRunning=false; app.setOptimizationControls(true);
         end
 
         function updateGAStatus(app, info)
+            % 更新遗传算法进度提示。
             if strcmp(info.Stage,'restart')
                 app.setStatus(sprintf('遗传算法停滞后重新探索｜累计%d/%d代｜第%d次｜最好目标值%.6g', ...
                     info.Generation,info.MaxGenerations,info.RestartCount,info.Best));
@@ -2473,6 +2241,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function updateReport(app, message)
+            % 更新报告内容。
             params = app.CurrentParams;
             if isempty(params)
                 paramsText = '参数尚未加载';
@@ -2498,20 +2267,18 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function showError(app, titleText, ME)
+            % 显示错误提示。
             app.setStatus(['错误｜', ME.message]);
             uialert(app.UIFigure, ME.message, titleText);
         end
 
         function resizeMainTabGroup(app)
+            % 调整主页面区域尺寸。
             if isempty(app.PageHostPanel) || isempty(app.TabGroup) || ...
                     ~isvalid(app.PageHostPanel) || ~isvalid(app.TabGroup)
                 return;
             end
-            % GridLayout 在 App Designer 反序列化和应用启动的第一个
-            % 布局周期中会暂时报告 260×221 的默认尺寸。若直接使用该
-            % 尺寸，主页面会先缩在左下角，待 SizeChanged 回调后才铺满。
-            % 根据已定义的网格行列计算页面宿主的目标尺寸，使设计视图
-            % 与运行时从第一帧开始保持一致。
+
             figurePosition = app.UIFigure.InnerPosition;
             rootPadding = app.RootGrid.Padding;
             rootRowHeight = app.RootGrid.RowHeight;
@@ -2546,14 +2313,17 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function NewButtonPushed(app, event)
+            % 处理新建按钮操作。
             app.LoadParameterButtonPushed(event);
         end
 
         function ExportButtonPushed(app, event)
+            % 处理导出按钮操作。
             app.GenerateReportButtonPushed(event);
         end
 
         function ApplyLayoutButtonPushed(app, event)
+            % 应用布局参数表的修改。
             try
                 if ~isempty(event) && ((isobject(event) && isprop(event,'Indices')) || ...
                         (isstruct(event) && isfield(event,'Indices')))
@@ -2582,18 +2352,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
     end
-    
 
-    % Callbacks that handle component events
     methods (Access = private)
 
-        % Code that executes after component creation
         function startupFcn(app)
+            % 初始化软件路径、模块和默认状态。
             app.initializeApp();
         end
 
-        % Value changed function: NavigationList
         function NavigationListValueChanged(app, event)
+            % 处理功能导航选择变化。
             [labels, tabs] = app.availableNavigationTabs();
             index = find(strcmp(labels, app.NavigationList.Value), 1, 'first');
             if ~isempty(index)
@@ -2604,13 +2372,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Size changed function: PageHostPanel
         function PageHostPanelSizeChanged(app, event)
+            % 处理页面容器尺寸变化。
             app.resizeMainTabGroup();
         end
 
-        % Button pushed function: Button2_4
         function LoadParameterButtonPushed(app, event)
+            % 处理加载参数按钮操作。
             [file, path] = uigetfile({'*.xlsx;*.xls;*.csv;*.txt', '参数文件 (*.xlsx,*.xls,*.csv,*.txt)'}, ...
                 '加载参数文件', app.ProjectRoot);
             if isequal(file, 0)
@@ -2623,13 +2391,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Button pushed function: OpenButton
         function OpenButtonPushed(app, event)
+            % 处理顶部参数导出操作。
             app.SaveParameterButtonPushed(event);
         end
 
-        % Button pushed function: ImportButton
         function ImportButtonPushed(app, event)
+            % 处理顶部布局导出操作。
             [file, path] = uiputfile({'*.mat', 'MAT 布局文件 (*.mat)'; ...
                 '*.xlsx', 'Excel 布局表 (*.xlsx)'; ...
                 '*.txt', '文本布局表 (*.txt)'; ...
@@ -2642,14 +2410,14 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             try
                 [~, ~, ext] = fileparts(filePath);
                 if strcmpi(ext, '.mat')
-                    B = app.CurrentB; %#ok<NASGU>
-                    r = app.CurrentR; %#ok<NASGU>
-                    layoutName = app.LayoutTemplateDropDown.Value; %#ok<NASGU>
+                    B = app.CurrentB;
+                    r = app.CurrentR;
+                    layoutName = app.LayoutTemplateDropDown.Value;
                     save(filePath, 'B', 'r', 'layoutName');
                 else
                     data = app.layoutTableNumericData();
                     layoutTable = array2table(data, 'VariableNames', ...
-                        {'No', 'X', 'Y', 'Z', 'Dx', 'Dy', 'Dz'});
+                        {'No', 'X', 'Y', 'Z', 'Dx', 'Dy', 'Dz', 'Alpha_deg', 'Beta_deg'});
                     if strcmpi(ext, '.txt')
                         writetable(layoutTable, filePath, 'Delimiter', '\t', 'FileType', 'text');
                     else
@@ -2663,42 +2431,117 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Button pushed function: Button1
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                 '6. 在“可重构评价”页计算 Jc、Jo、Jt、Jf 和综合指标；\n', ...
-% 旧口径保留：连续分配视图不再使用时序样本凸包。
-%                 '6. 在“可重构评价”页对比策略能力、硬件上限、参考指令通过率与实际干扰；\n', ...
-        function HelpButtonPushed(app, event)
-%{
-            message = sprintf(['使用说明：\n', ...
-                '1. 在“输入条件”页设置参数；\n', ...
-                '2. 推力器数量必须为4的整数倍；L/W分别对应Y/Z安装面尺寸，d和θ为可选约束；\n', ...
-                '3. 在“配置优化”页设置安装边界及步长，点击“优化布局”，在右侧查看当前布局和布局参数；\n', ...
-                '4. 可用右上角下拉框切换布局，导入布局后会自动加入方案列表；\n', ...
-                '5. 在“输入条件”页设置故障台数、编号、时刻和复用策略；调用策略页直接生成当前配置的方案；\n', ...
-                '6. 在“可重构评价”页对比开关组合凸包的实际/理论能力；异步及联合策略包络待解决；\n', ...
-                '7. 判断、调用和仿真页右上角可返回条件设置或布局选择，并可直接运行当前模块。']);
-            uialert(app.UIFigure, message, 'RC-Designer 使用说明');
-%}
-            % Description temporarily cleared.
+        function PrintResultsButtonPushed(app, event)
+            % 将当前已生成的各模块图像批量保存到文件夹。
+            parent=uigetdir(app.ProjectRoot,'选择结果图片的保存位置');
+            if isequal(parent,0),return;end
+            folder=fullfile(parent,['RCDesigner_图像_',char(datetime('now','Format','yyyyMMdd_HHmmss_SSS'))]);
+            app.Button1.Enable='off';cleanup=onCleanup(@()app.restorePrintButton());
+            try
+                report=app.exportAllResultImages(folder);
+                app.setStatus(sprintf('图片保存完成｜%d张PNG｜%d份PDF｜%s',report.PNGCount,report.PDFCount,folder));
+                uialert(app.UIFigure,sprintf('已保存%d张高清PNG和%d份矢量PDF。\n保存位置：%s\n导出详情见导出清单.txt。', ...
+                    report.PNGCount,report.PDFCount,folder),'打印结果','Icon','info');
+            catch ME
+                app.showError('图片保存失败',ME);
+            end
         end
 
-        % Button pushed function: Button2_2
+        function report=exportAllResultImages(app,folder)
+            % 导出所有工况的独立坐标图并记录格式失败信息。
+            if ~isfolder(folder),mkdir(folder);end
+            for viewIndex=1:size(app.SimulationCaseViews,1)
+                for caseIndex=1:size(app.SimulationCaseViews,2)
+                    app.setStatus(sprintf('正在准备仿真图｜页面%d｜工况%d',viewIndex,caseIndex));
+                    drawnow limitrate nocallbacks;
+                    app.renderSimulationCase(viewIndex,caseIndex);
+                end
+            end
+            drawnow nocallbacks;
+            groups=findall(app.UIFigure,'Type','uitabgroup');
+            selected=arrayfun(@(group)group.SelectedTab,groups,'UniformOutput',false);
+            tabCleanup=onCleanup(@()app.restoreExportPages(groups,selected));
+            axesList=findall(app.UIFigure,'Type','axes');
+            report=struct('PNGCount',0,'PDFCount',0,'FigureCount',0,'Folder',folder);
+            details={'图像按独立坐标图导出；PNG为300dpi，PDF请求矢量内容。', ...
+                '热力图等图像对象保留栅格内容；透明、三维及复杂对象的效果取决于PDF导出支持。'};
+            for index=numel(axesList):-1:1
+                ax=axesList(index);children=allchild(ax);
+                if isempty(children),continue;end
+                types=get(children,'Type');if ischar(types),types={types};end
+                if all(ismember(types,{'text','light'})),continue;end
+                report.FigureCount=report.FigureCount+1;
+                context={};tabs={};parent=ax.Parent;
+                while ~isempty(parent) && ~isequal(parent,app.UIFigure)
+                    if isa(parent,'matlab.ui.container.Tab')
+                        context=[{char(string(parent.Title))},context];tabs{end+1}=parent;
+                    end
+                    parent=parent.Parent;
+                end
+                for tabIndex=numel(tabs):-1:1
+                    tab=tabs{tabIndex};tab.Parent.SelectedTab=tab;
+                end
+                app.resizeMainTabGroup();drawnow;
+                ax.Title.String='';ax.Subtitle.String='';
+                titleText=strjoin(cellstr(string(ax.YLabel.String)), ' ');
+                name=strjoin([context,{titleText}],'_');
+                name=regexprep(name,'[<>:"/|?*]','_');name=strrep(name,char(92),'_');name=regexprep(name,'\s+',' ');name=strtrim(name);
+                if isempty(name),name='图像';end
+                name=name(1:min(100,numel(name)));
+                stem=sprintf('%03d_%s',report.FigureCount,name);
+                app.setStatus(sprintf('正在保存图像｜%d/%d｜%s',report.FigureCount,numel(axesList),name));drawnow limitrate nocallbacks;
+                try
+                    exportgraphics(ax,fullfile(folder,[stem,'.png']),'Resolution',300,'BackgroundColor','white');
+                    report.PNGCount=report.PNGCount+1;details{end+1}=[stem,'.png：成功'];
+                catch ME
+                    details{end+1}=[stem,'.png：失败，',ME.message];
+                end
+                try
+                    exportgraphics(ax,fullfile(folder,[stem,'.pdf']),'ContentType','vector','BackgroundColor','white');
+                    report.PDFCount=report.PDFCount+1;details{end+1}=[stem,'.pdf：成功'];
+                catch ME
+                    details{end+1}=[stem,'.pdf：失败，',ME.message];
+                end
+            end
+            if report.FigureCount==0,details{end+1}='当前没有已生成的图像。';end
+            fid=fopen(fullfile(folder,'导出清单.txt'),'w','n','UTF-8');
+            if fid<0,error('RCDesigner:ExportManifest','无法保存导出清单，请检查文件夹写入权限。');end
+            cleanup=onCleanup(@()fclose(fid));
+            for index=1:numel(details),fprintf(fid,'%s\n',details{index});end
+            if report.FigureCount>0 && report.PNGCount+report.PDFCount==0
+                error('RCDesigner:ExportFailed','图像均未成功导出，详情见导出清单.txt。');
+            end
+        end
+
+        function restoreExportPages(~,groups,selected)
+            % 导出完成后恢复原来选择的页面。
+            for index=1:numel(groups)
+                if isvalid(groups(index)) && ~isempty(selected{index}) && isvalid(selected{index})
+                    groups(index).SelectedTab=selected{index};
+                end
+            end
+        end
+
+        function restorePrintButton(app)
+            % 恢复打印按钮状态。
+            if isvalid(app) && ~isempty(app.Button1) && isvalid(app.Button1),app.Button1.Enable='on';end
+        end
+
         function ResetParameterButtonPushed(app, event)
+            % 处理恢复默认设置操作。
             app.loadDefaultState();
         end
 
-        % Value changed function: NumericEditField1_2, NumericEditField2_4
         function LayoutBoundaryValueChanged(app, event)
+            % 处理安装边界参数变化。
             if ~isempty(app.CurrentB) && ~isempty(app.CurrentR)
                 app.drawLayout();
                 app.setStatus('安装边界已更新｜布局外形已刷新');
             end
         end
 
-        % Value changed function: search settings and stage
-
         function LayoutTemplateDropDownValueChanged(app, event)
+            % 处理布局下拉选项变化。
             try
                 index = find(strcmp({app.LayoutEntries.Name}, ...
                     app.LayoutTemplateDropDown.Value), 1, 'first');
@@ -2717,14 +2560,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Value changed function: SimulationScheduleCycleCountField,
-        % ...and 1 other component
         function SimulationScheduleWindowValueChanged(app, event)
-%            app.refreshSimulationSchedulePlot();
+            % 处理仿真时序窗口设置变化。
+
         end
 
-        % Button pushed function: ApplyLayoutButton_2
         function ImportLayoutButtonPushed(app, event)
+            % 处理布局导入操作。
             [file, path] = uigetfile({'*.mat;*.xlsx;*.xls;*.csv;*.txt', ...
                 '布局文件 (*.mat,*.xlsx,*.xls,*.csv,*.txt)'}, ...
                 '导入推力器布局', app.ProjectRoot);
@@ -2746,8 +2588,8 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Button pushed function: DeleteLayoutButton
         function DeleteLayoutButtonPushed(app, event)
+            % 处理布局删除操作。
             try
                 selectedName = app.LayoutTemplateDropDown.Value;
                 index = find(strcmp({app.LayoutEntries.Name}, selectedName), ...
@@ -2784,13 +2626,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Button pushed function: StartOptimizationButton_3
         function StartOptimizationButtonPushed(app, event)
+            % 处理布局优化启动操作。
             if app.OptimizationRunning, return; end
             try
                 params=app.readParamsFromUI(); cfg=app.readGASettings();
                 app.OptimizationRunning=true; app.setOptimizationControls(false);
-                cleanup=onCleanup(@()app.releaseOptimization()); %#ok<NASGU>
+                cleanup=onCleanup(@()app.releaseOptimization());
                 app.setBusy('正在进行遗传算法布局优化…');
                 cfg.progress_callback=@(info)app.updateGAStatus(info);
                 result=Optim_Algorithm(params,cfg);
@@ -2810,6 +2652,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function EvaluateButtonPushed(app, event)
+            % 处理可重构判断按钮操作。
             try
                 app.setBusy('正在进行故障可重构判断...');
                 params = app.readParamsFromUI();
@@ -2839,54 +2682,14 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Button pushed function: MetricsEvaluateButton
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                     'Jt', NaN, 'Jf', NaN, 'Score', NaN), 0, 1);
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                         layoutSet(layoutIndex).B, params, faultLevel);
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                 app.SingleFaultInfoLabel.Text = singleFault.WeightText;
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%                     "个布局的控制能力、可诊断性、归一化指标和综合评价。");
-% 旧口径保留：连续分配视图不再使用时序样本凸包。
-%                     '策略能力为已验证端点；未证实不代表无解，12向通过不等于闭环成功。干扰须结合通过率阅读。'], ...
-% 旧口径保留：连续分配视图不再使用时序样本凸包。
-%                     "个布局的策略能力、硬件对照、参考指令及实际时序干扰。");
-% 原说明保留：'实际/理论能力按连续分配计算；时序验证列另计脉宽和调度。图中各组选取并集，不填补方向间空隙。'
-% 原策略明细显示实现保留：
-%                 app.PolicyDetailTable.ColumnWidth = [{130,90,120},repmat({105},1,numel(policyTable.ColumnNames)-3)];
-%                 app.PolicyInfoLabel.Text = sprintf(['%s｜参考单轴幅值：%.3g N / %.3g N·m；含36条姿轨组合指令。', ...
-%                     '实际/理论能力按连续分配计算；多轴输出叠加且单台总占空比≤1。时序验证另计脉宽和调度。'], ...
-%                     app.AllocationModeDropDown_2.Value,0.2*params.F_max,0.4*params.F_max);
         function MetricsEvaluateButtonPushed(app, event)
+            % 处理可重构评价按钮操作。
             try
                 app.setBusy('正在计算可重构设计指标...');
                 params = app.readParamsFromUI();
                 layoutSet = app.buildAllCompatibleLayoutSet(size(app.CurrentB, 2));
                 params.Num = size(layoutSet(1).B, 2);
                 [~, faultCases] = app.selectedMetricsFaultSet(params.Num);
-%{
-                faultLevels = cellfun(@numel, faultCases);
-                faultLevel = max(faultLevels);
-                summaries = repmat(struct('Name', '', 'Jc', NaN, ...
-                    'JcForce', NaN, 'JcTorque', NaN, 'Jo', NaN, ...
-                    'Jt', NaN, 'Jf', NaN, 'Score', NaN, 'PolicyEvaluation',struct()), 0, 1);
-                for layoutIndex = 1:numel(layoutSet)
-                    item = app.evaluateLayoutSummary(layoutSet(layoutIndex).name, ...
-                        layoutSet(layoutIndex).B, params, faultLevel, faultCases);
-                    summaries(end + 1, 1) = item; %#ok<AGROW>
-                end
-                app.EvaluationResult = summaries;
-
-                % 同一故障台数只评价一次，各子页筛选自己的确切故障编号。
-                comparisonLevels = unique(faultLevels);
-                comparisons = cell(size(comparisonLevels));
-                for levelIndex = 1:numel(comparisonLevels)
-                    comparisons{levelIndex} = RCPlotter.metricComparisonData( ...
-                        params, layoutSet, comparisonLevels(levelIndex));
-                end
-
-%}
                 comparison=RCPlotter.hardwareMetricComparisonData(params,layoutSet,faultCases);
                 summaries=repmat(struct('Name','','JcForce',0,'JcTorque',0,'Jo',0,'HardwareEvaluation',struct()),numel(layoutSet),1);
                 for layoutIndex=1:numel(layoutSet)
@@ -2933,7 +2736,7 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                         end
                     end
                     if caseIndex == 1
-                        % 时序跟踪与耗量图暂时停用。
+
                         metricAxes = [app.MetricsJcAxes, app.MetricsJoAxes];
                         controlAxes = [app.MetricsForceAxes, app.MetricsTorqueAxes];
                         angleAxes = baseAngleAxes;
@@ -2965,18 +2768,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                             angleAxes(layoutIndex).Layout.Column = mod(layoutIndex - 1, columnCount) + 1;
                         end
                     end
-%{
-                    levelIndex = find(comparisonLevels == numel(faultyIndices), 1);
-                    comparison = comparisons{levelIndex};
-                    selectedRow = app.findFaultSetRow( ...
-                        comparison.Evaluations{1}.FaultSets, faultyIndices);
-                    comparison.MetricValues = comparison.MetricValues(selectedRow, :, :);
-                    comparison.FaultLabels = comparison.FaultLabels(selectedRow);
-                    for metricIndex = 1:4
-                        RCPlotter.plotMetricBars( ...
-                            metricAxes(metricIndex), comparison, metricIndex);
-                    end
-%}
                     selectedComparison=comparison;
                     selectedComparison.MetricValues=comparison.MetricValues(caseIndex,:,:);
                     selectedComparison.FaultLabels=comparison.FaultLabels(caseIndex);
@@ -2995,30 +2786,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     drawnow limitrate nocallbacks;
                 end
 
-%{
-                singleFault = RCPlotter.singleFaultEvaluationData(params, layoutSet, faultCases);
-                app.SingleFaultTable.ColumnName = singleFault.ColumnNames;
-                app.SingleFaultTable.Data = singleFault.Data;
-                app.SingleFaultTable.ColumnWidth = 'auto';
-                app.SingleFaultInfoLabel.Text = [singleFault.WeightText, ...
-                    '。控制能力为开关组合包络裕度；异步与联合优化暂用理论组合（待解决）。时序/参考指令评价独立保留，综合评分不替代闭环验证。'];
-                for layoutIndex=1:numel(layoutSet)
-                    app.EvaluationResult(layoutIndex).Score=mean(singleFault.Evaluations{layoutIndex}.Score,'omitnan');
-                end
-                % 姿轨干扰页已撤下：不再运行该页的额外测试指令或导出该表。
-%                 policyTable = RCPlotter.policyComparisonData(params, layoutSet, faultCases);
-%                 app.PolicyDetailTable.ColumnName = policyTable.ColumnNames;
-%                 app.PolicyDetailTable.Data = policyTable.Data;
-%                 app.PolicyDetailTable.ColumnWidth = {90,60,120,100,120,185,185,145,160,160,180};
-%                 app.PolicyInfoLabel.Text = sprintf(['三策略同条件：各26条纯力(%.3g N)/纯力矩(%.3g Nm)，含单/双/三轴联动。', ...
-%                     '逐时段比较反向连续总能力，取最不利比值；未扣除当前任务占用，不代表即时可抵消。', ...
-%                     '指令或时序未通过时标记待复核，低干扰不等于控制有效。'], ...
-%                     0.2*params.F_max,0.4*params.F_max);
-%                 for layoutIndex=1:numel(layoutSet)
-%                     app.EvaluationResult(layoutIndex).Interference=policyTable.Evaluations(layoutIndex,:);
-%                 end
-                app.MetricsViewTabGroup.SelectedTab = app.MetricsSingleFaultTab;
-%}
                 app.MetricsViewTabGroup.SelectedTab = app.MetricsControlTab;
                 faultText = app.faultConditionText();
                 app.updateReport("可重构设计指标计算完成：" + ...
@@ -3032,12 +2799,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
         end
 
         function resetMetricsComparisonTabs(app)
+            % 重置评价指标对比页面。
             parentTabs = {app.MetricsChartsTab, ...
                 app.MetricsControlTab, app.MetricsAnglesTab};
             baseGrids = {app.MetricsChartsGrid, ...
                 app.MetricsControlGrid, app.MetricsAnglesGrid};
             for index = 1:numel(parentTabs)
-                % 保留 App Designer 的基础组件，只清除运行时工况子页。
+
                 baseGrids{index}.Parent = parentTabs{index};
                 baseGrids{index}.Visible = 'on';
                 runtimeHosts = findall(parentTabs{index}, ...
@@ -3048,8 +2816,8 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Button pushed function: GenerateAllocationButton
         function GenerateAllocationButtonPushed(app, event)
+            % 处理调用策略生成操作。
             try
                 app.setBusy('正在生成推力器调用策略...');
                 params = app.readParamsFromUI();
@@ -3087,8 +2855,8 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Callback function: not associated with a component
         function RunSimulationButtonPushed(app, event)
+            % 处理闭环仿真启动操作。
             try
                 app.setBusy('正在运行闭环仿真...');
                 params = app.readParamsFromUI();
@@ -3100,7 +2868,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                 logs = {};
                 labels = {};
                 allFaultSets = {};
-                matrices = {};
                 bodySizes = {};
                 layoutIndices = [];
                 caseSets = cell(1, numel(layoutSet));
@@ -3117,14 +2884,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     for caseIndex = 1:numel(faultSets)
                         label = app.comparisonCaseLabel(layout.name, faultSets{caseIndex});
                         app.setBusy(sprintf('正在仿真 %d/%d｜%s', numel(logs) + 1, totalCases, label));
-                        logs{end + 1} = app.runClosedloopCase(params, layout.B, simCfg, faultSets{caseIndex}); %#ok<AGROW>
-                        labels{end + 1} = label; %#ok<AGROW>
-                        allFaultSets{end + 1} = faultSets{caseIndex}; %#ok<AGROW>
-                        matrices{end + 1} = params.F_max * layout.B; %#ok<AGROW>
+                        logs{end + 1} = app.runClosedloopCase(params, layout.B, simCfg, faultSets{caseIndex});
+                        labels{end + 1} = label;
+                        allFaultSets{end + 1} = faultSets{caseIndex};
                         halfSize = app.currentBodyHalfSize();
                         halfSize(1) = max(max(abs(layout.r(1, :))), 1e-6);
-                        bodySizes{end + 1} = halfSize; %#ok<AGROW>
-                        layoutIndices(end + 1) = layoutIndex; %#ok<AGROW>
+                        bodySizes{end + 1} = halfSize;
+                        layoutIndices(end + 1) = layoutIndex;
                     end
                 end
                 app.SimulationLog = struct( ...
@@ -3138,106 +2904,60 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
                     'CaseLayoutIndices', layoutIndices, 'CaseBodyHalfSizes', {bodySizes}, ...
                     'FaultSets', {allFaultSets}, 'FaultLogs', {logs}, 'FaultLabels', {labels});
                 app.plotSimulationResult(logs, labels);
-                % 原响应/脉宽/时序页继续展示用户选择的策略；仅实际干扰表扩展三策略。
-                modes={'synchronous_time_division','asynchronous_time_division','joint_optimization'};
-                modeNames={'同步分时复用','异步分时复用','联合优化复用'};
-                strategyLogs={}; strategyLabels={}; strategyMatrices={};
-                for modeIndex=1:numel(modes)
-                    for logIndex=1:numel(logs)
-                        if strcmpi(params.alloc_mode,modes{modeIndex})
-                            caseLog=logs{logIndex};
-                        else
-                            comparisonParams=params; comparisonParams.alloc_mode=modes{modeIndex};
-                            comparisonParams.allocation_strategy='primary_backup';
-                            caseLayout=layoutSet(layoutIndices(logIndex));
-                            app.setBusy(sprintf('正在对比实际干扰｜%s｜%s',modeNames{modeIndex},labels{logIndex}));
-                            caseLog=app.runClosedloopCase(comparisonParams,caseLayout.B,simCfg,allFaultSets{logIndex});
-                        end
-                        % 对比表不保存额外策略的高频状态副本，避免长仿真三倍占用内存。
-                        highRate={'Time','Y','Y_euler','R','V','E','O','Pulse_Widths'};
-                        highRate=intersect(highRate,fieldnames(caseLog));
-                        strategyLogs{end+1}=rmfield(caseLog,highRate); %#ok<AGROW>
-                        strategyLabels{end+1}=[modeNames{modeIndex},'｜',labels{logIndex}]; %#ok<AGROW>
-                        strategyMatrices{end+1}=matrices{logIndex}; %#ok<AGROW>
-                    end
-                end
-                app.SimulationLog.StrategyComparisonLogs=strategyLogs;
-                app.SimulationLog.StrategyComparisonLabels=strategyLabels;
-                verification = app.buildActualInvocationVerification(strategyMatrices, strategyLogs, strategyLabels);
-                app.SimulationLog.ActualInterferenceComparison=verification;
-                app.updateActualInvocationVerification(verification);
+
                 app.SimulationViewTabGroup.SelectedTab = app.SimulationPositionTab;
-                app.updateReport(sprintf('闭环仿真完成：%d个布局，%d个工况；故障时刻=%.3g s，响应页策略=%s；实际干扰已完成三策略对比。', ...
+                app.updateReport(sprintf('闭环仿真完成：%d个布局，%d个工况；故障时刻=%.3g s，响应页策略=%s。', ...
                     numel(layoutSet), numel(logs), simCfg.faulty_time, '联合优化复用'));
-                app.setStatus(sprintf('闭环仿真完成｜%d个布局｜%d个工况｜三策略干扰对比', numel(layoutSet), numel(logs)));
+                app.setStatus(sprintf('闭环仿真完成｜%d个布局｜%d个工况', numel(layoutSet), numel(logs)));
             catch ME
                 app.showError('闭环仿真失败', ME);
             end
         end
 
-        % Callback function
         function NavigateToParameterButtonPushed(app, event)
+            % 跳转到输入条件页面。
             app.navigateToPage('输入条件');
         end
 
-        % Callback function
         function NavigateToOptimizationButtonPushed(app, event)
+            % 跳转到配置优化页面。
             app.navigateToPage('配置优化');
         end
     end
 
-    % Component initialization
     methods (Access = private)
 
-        % Create UIFigure and components
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%             app.MetricsControlTab.Title = '控制能力';
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%             app.EvaluationTable.ColumnName = {'故障编号'; '力裕度JcF'; '力矩裕度JcT'; '六维裕度Jc'; '判断结果'};
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%             app.Label8.Text = '可重构性判断';
-% 原实现保留（口径或界面已调整；冲突部分停用）：
-%             app.Label21.Text = '评价指标｜综合评价';
-% 旧口径保留：连续分配视图不再使用时序样本凸包。
-%             app.EvaluationTable.ColumnName = {'故障编号'; '策略力/N'; '策略力矩/Nm'; '归一化最弱轴'; '硬件纯力/N'; '硬件纯矩/Nm'; '策略方向/12'; '等脉宽方向/12'; '参考通过/%'; '判断结果'};
-% 旧口径保留：连续分配视图不再使用时序样本凸包。
-%             app.Label21.Text = '策略能力｜硬件对照｜实际干扰';
         function createComponents(app)
+            % 创建软件界面组件。
 
-            % Create UIFigure and hide until all components are created
             app.UIFigure = uifigure('Visible', 'off');
             app.UIFigure.Color = [0.96 0.97 0.98];
             app.UIFigure.Position = [70 70 1280 800];
             app.UIFigure.Name = 'RC-Designer 可重构性设计软件';
 
-            % Create RootGrid
             app.RootGrid = uigridlayout(app.UIFigure);
             app.RootGrid.ColumnWidth = {'1x'};
             app.RootGrid.RowHeight = {72, '1x', 34};
             app.RootGrid.RowSpacing = 0;
             app.RootGrid.Padding = [0 0 0 0];
 
-            % Create Panel1
             app.Panel1 = uipanel(app.RootGrid);
             app.Panel1.BorderType = 'none';
             app.Panel1.BackgroundColor = [0.9 0.93 0.95];
             app.Panel1.Layout.Row = 3;
             app.Panel1.Layout.Column = 1;
 
-            % Create GridLayout2
             app.GridLayout2 = uigridlayout(app.Panel1);
             app.GridLayout2.ColumnWidth = {'1x'};
             app.GridLayout2.RowHeight = {'1x'};
             app.GridLayout2.RowSpacing = 3;
             app.GridLayout2.Padding = [18 5 18 5];
 
-            % Create StatusLabel
             app.StatusLabel = uilabel(app.GridLayout2);
             app.StatusLabel.Layout.Row = 1;
             app.StatusLabel.Layout.Column = 1;
             app.StatusLabel.Text = '就绪｜已载入默认参数';
 
-            % Create BodyGrid
             app.BodyGrid = uigridlayout(app.RootGrid);
             app.BodyGrid.ColumnWidth = {185, '1x'};
             app.BodyGrid.RowHeight = {'1x'};
@@ -3247,7 +2967,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.BodyGrid.Layout.Column = 1;
             app.BodyGrid.BackgroundColor = [0.96 0.97 0.98];
 
-            % Create PageHostPanel
             app.PageHostPanel = uipanel(app.BodyGrid);
             app.PageHostPanel.AutoResizeChildren = 'off';
             app.PageHostPanel.BorderType = 'none';
@@ -3256,22 +2975,18 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.PageHostPanel.Layout.Row = 1;
             app.PageHostPanel.Layout.Column = 2;
 
-            % Create TabGroup
             app.TabGroup = uitabgroup(app.PageHostPanel);
             app.TabGroup.TabLocation = 'bottom';
             app.TabGroup.Position = [0 -31 1059 699];
 
-            % Create SimulationTab
             app.SimulationTab = uitab(app.TabGroup);
             app.SimulationTab.Title = '闭环仿真';
 
-            % Create GridLayout10
             app.GridLayout10 = uigridlayout(app.SimulationTab);
             app.GridLayout10.ColumnWidth = {'1x', 104, 104, 200};
             app.GridLayout10.RowHeight = {55, '1x'};
             app.GridLayout10.Padding = [22 18 22 18];
 
-            % Create Label10
             app.Label10 = uilabel(app.GridLayout10);
             app.Label10.FontSize = 22;
             app.Label10.FontWeight = 'bold';
@@ -3280,79 +2995,13 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label10.Layout.Column = 1;
             app.Label10.Text = '闭环仿真验证';
 
-            % Create SimulationViewTabGroup
             app.SimulationViewTabGroup = uitabgroup(app.GridLayout10);
             app.SimulationViewTabGroup.Layout.Row = 2;
             app.SimulationViewTabGroup.Layout.Column = [1 4];
 
-%{
-            % Create SimulationScheduleTab
-            app.SimulationScheduleTab = uitab(app.SimulationViewTabGroup);
-            app.SimulationScheduleTab.Title = '推力器调用时序对比';
-
-            % Create SimulationScheduleGrid
-            app.SimulationScheduleGrid = uigridlayout(app.SimulationScheduleTab);
-            app.SimulationScheduleGrid.ColumnWidth = {'1x'};
-            app.SimulationScheduleGrid.RowHeight = {34, '1x'};
-            app.SimulationScheduleGrid.Padding = [8 8 8 8];
-
-            % Create SimulationScheduleAxes
-            app.SimulationScheduleCaseTabGroup = uitabgroup(app.SimulationScheduleGrid);
-            app.SimulationScheduleCaseTabGroup.Layout.Row = 2;
-            app.SimulationNominalScheduleTab = uitab(app.SimulationScheduleCaseTabGroup);
-            app.SimulationNominalScheduleTab.Title = '标况（原布局）';
-            app.SimulationNominalScheduleGrid = uigridlayout(app.SimulationNominalScheduleTab, [1 1]);
-            app.SimulationScheduleAxes = uiaxes(app.SimulationNominalScheduleGrid);
-            app.SimulationScheduleAxes.Layout.Row = 1;
-            app.SimulationScheduleAxes.Layout.Column = 1;
-
-            % Create SimulationScheduleControlGrid
-            app.SimulationScheduleControlGrid = uigridlayout(app.SimulationScheduleGrid);
-            app.SimulationScheduleControlGrid.ColumnWidth = {'fit', 120, 'fit', 90, '1x'};
-            app.SimulationScheduleControlGrid.RowHeight = {'1x'};
-            app.SimulationScheduleControlGrid.Padding = [0 0 0 0];
-            app.SimulationScheduleControlGrid.Layout.Row = 1;
-            app.SimulationScheduleControlGrid.Layout.Column = 1;
-
-            % Create SimulationScheduleStartTimeLabel
-            app.SimulationScheduleStartTimeLabel = uilabel(app.SimulationScheduleControlGrid);
-            app.SimulationScheduleStartTimeLabel.HorizontalAlignment = 'right';
-            app.SimulationScheduleStartTimeLabel.Layout.Row = 1;
-            app.SimulationScheduleStartTimeLabel.Layout.Column = 1;
-            app.SimulationScheduleStartTimeLabel.Text = '起始时间 / s';
-
-            % Create SimulationScheduleStartTimeField
-            app.SimulationScheduleStartTimeField = uieditfield(app.SimulationScheduleControlGrid, 'numeric');
-            app.SimulationScheduleStartTimeField.Limits = [0 Inf];
-            app.SimulationScheduleStartTimeField.ValueDisplayFormat = '%.3f';
-%            app.SimulationScheduleStartTimeField.ValueChangedFcn = createCallbackFcn(app, @SimulationScheduleWindowValueChanged, true);
-            app.SimulationScheduleStartTimeField.Tooltip = '仿真完成时自动定位至全周期脉宽最多的控制周期';
-            app.SimulationScheduleStartTimeField.Layout.Row = 1;
-            app.SimulationScheduleStartTimeField.Layout.Column = 2;
-
-            % Create SimulationScheduleCycleCountLabel
-            app.SimulationScheduleCycleCountLabel = uilabel(app.SimulationScheduleControlGrid);
-            app.SimulationScheduleCycleCountLabel.HorizontalAlignment = 'right';
-            app.SimulationScheduleCycleCountLabel.Layout.Row = 1;
-            app.SimulationScheduleCycleCountLabel.Layout.Column = 3;
-            app.SimulationScheduleCycleCountLabel.Text = '显示周期数';
-
-            % Create SimulationScheduleCycleCountField
-            app.SimulationScheduleCycleCountField = uieditfield(app.SimulationScheduleControlGrid, 'numeric');
-            app.SimulationScheduleCycleCountField.Limits = [1 Inf];
-            app.SimulationScheduleCycleCountField.ValueDisplayFormat = '%.0f';
-%            app.SimulationScheduleCycleCountField.ValueChangedFcn = createCallbackFcn(app, @SimulationScheduleWindowValueChanged, true);
-            app.SimulationScheduleCycleCountField.Tooltip = '显示的连续控制周期数量';
-            app.SimulationScheduleCycleCountField.Layout.Row = 1;
-            app.SimulationScheduleCycleCountField.Layout.Column = 4;
-            app.SimulationScheduleCycleCountField.Value = 5;
-
-%}
-            % Create SimulationPulseTab
             app.SimulationPulseTab = uitab(app.SimulationViewTabGroup);
             app.SimulationPulseTab.Title = '推力器实际脉宽对比';
 
-            % Create SimulationPulseGrid
             app.SimulationPulseHostGrid = uigridlayout(app.SimulationPulseTab, [1 1]);
             app.SimulationPulseHostGrid.Padding = [0 0 0 0];
             app.SimulationPulseCaseTabGroup = uitabgroup(app.SimulationPulseHostGrid);
@@ -3364,114 +3013,91 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.SimulationPulseGrid.Padding = [8 8 8 8];
             app.SimulationPulseGrid.Scrollable = 'on';
 
-            % Create SimulationPulsePlaceholderAxes
             app.SimulationPulsePlaceholderAxes = uiaxes(app.SimulationPulseGrid);
             app.SimulationPulsePlaceholderAxes.Layout.Row = 1;
             app.SimulationPulsePlaceholderAxes.Layout.Column = 1;
             app.SimulationPulsePlaceholderAxes.Visible = 'off';
 
-            % Create SimulationTrajectoryTab
             app.SimulationTrajectoryTab = uitab(app.SimulationViewTabGroup);
             app.SimulationTrajectoryTab.Title = '位置姿态视图对比';
 
-            % Create SimulationTrajectoryGrid
             app.SimulationTrajectoryGrid = uigridlayout(app.SimulationTrajectoryTab);
             app.SimulationTrajectoryGrid.ColumnWidth = {'1x'};
             app.SimulationTrajectoryGrid.RowHeight = {'1x'};
             app.SimulationTrajectoryGrid.Padding = [0 0 0 0];
 
-            % Create SimulationTrajectoryCaseTabGroup
             app.SimulationTrajectoryCaseTabGroup = uitabgroup(app.SimulationTrajectoryGrid);
             app.SimulationTrajectoryCaseTabGroup.Layout.Row = 1;
             app.SimulationTrajectoryCaseTabGroup.Layout.Column = 1;
 
-            % Create SimulationNominalTrajectoryTab
             app.SimulationNominalTrajectoryTab = uitab(app.SimulationTrajectoryCaseTabGroup);
             app.SimulationNominalTrajectoryTab.Title = '标况（原布局）';
 
-            % Create SimulationNominalTrajectoryGrid
             app.SimulationNominalTrajectoryGrid = uigridlayout(app.SimulationNominalTrajectoryTab);
             app.SimulationNominalTrajectoryGrid.Padding = [8 8 8 8];
 
-            % Create SimulationNominalTrajectory3DAxes
             app.SimulationNominalTrajectory3DAxes = uiaxes(app.SimulationNominalTrajectoryGrid);
             app.SimulationNominalTrajectory3DAxes.Layout.Row = 1;
             app.SimulationNominalTrajectory3DAxes.Layout.Column = 1;
 
-            % Create SimulationNominalTrajectoryXYAxes
             app.SimulationNominalTrajectoryXYAxes = uiaxes(app.SimulationNominalTrajectoryGrid);
             app.SimulationNominalTrajectoryXYAxes.Layout.Row = 1;
             app.SimulationNominalTrajectoryXYAxes.Layout.Column = 2;
 
-            % Create SimulationNominalTrajectoryXZAxes
             app.SimulationNominalTrajectoryXZAxes = uiaxes(app.SimulationNominalTrajectoryGrid);
             app.SimulationNominalTrajectoryXZAxes.Layout.Row = 2;
             app.SimulationNominalTrajectoryXZAxes.Layout.Column = 1;
 
-            % Create SimulationNominalTrajectoryYZAxes
             app.SimulationNominalTrajectoryYZAxes = uiaxes(app.SimulationNominalTrajectoryGrid);
             app.SimulationNominalTrajectoryYZAxes.Layout.Row = 2;
             app.SimulationNominalTrajectoryYZAxes.Layout.Column = 2;
 
-            % Create SimulationCommandTab
             app.SimulationCommandTab = uitab(app.SimulationViewTabGroup);
             app.SimulationCommandTab.Title = '推力器实际输出对比';
 
-            % Create SimulationCommandGrid
             app.SimulationCommandGrid = uigridlayout(app.SimulationCommandTab);
             app.SimulationCommandGrid.ColumnWidth = {'1x'};
             app.SimulationCommandGrid.RowHeight = {'1x'};
             app.SimulationCommandGrid.Padding = [0 0 0 0];
 
-            % Create SimulationCommandCaseTabGroup
             app.SimulationCommandCaseTabGroup = uitabgroup(app.SimulationCommandGrid);
             app.SimulationCommandCaseTabGroup.Layout.Row = 1;
             app.SimulationCommandCaseTabGroup.Layout.Column = 1;
 
-            % Create SimulationNominalCommandTab
             app.SimulationNominalCommandTab = uitab(app.SimulationCommandCaseTabGroup);
             app.SimulationNominalCommandTab.Title = '标况（原布局）';
 
-            % Create SimulationNominalCommandGrid
             app.SimulationNominalCommandGrid = uigridlayout(app.SimulationNominalCommandTab);
             app.SimulationNominalCommandGrid.ColumnWidth = {'1x', '1x', '1x'};
             app.SimulationNominalCommandGrid.Padding = [8 8 8 8];
 
-            % Create SimulationForceXAxes
             app.SimulationForceXAxes = uiaxes(app.SimulationNominalCommandGrid);
             app.SimulationForceXAxes.Layout.Row = 1;
             app.SimulationForceXAxes.Layout.Column = 1;
 
-            % Create SimulationForceYAxes
             app.SimulationForceYAxes = uiaxes(app.SimulationNominalCommandGrid);
             app.SimulationForceYAxes.Layout.Row = 1;
             app.SimulationForceYAxes.Layout.Column = 2;
 
-            % Create SimulationForceZAxes
             app.SimulationForceZAxes = uiaxes(app.SimulationNominalCommandGrid);
             app.SimulationForceZAxes.Layout.Row = 1;
             app.SimulationForceZAxes.Layout.Column = 3;
 
-            % Create SimulationTorqueXAxes
             app.SimulationTorqueXAxes = uiaxes(app.SimulationNominalCommandGrid);
             app.SimulationTorqueXAxes.Layout.Row = 2;
             app.SimulationTorqueXAxes.Layout.Column = 1;
 
-            % Create SimulationTorqueYAxes
             app.SimulationTorqueYAxes = uiaxes(app.SimulationNominalCommandGrid);
             app.SimulationTorqueYAxes.Layout.Row = 2;
             app.SimulationTorqueYAxes.Layout.Column = 2;
 
-            % Create SimulationTorqueZAxes
             app.SimulationTorqueZAxes = uiaxes(app.SimulationNominalCommandGrid);
             app.SimulationTorqueZAxes.Layout.Row = 2;
             app.SimulationTorqueZAxes.Layout.Column = 3;
 
-            % Create SimulationPositionTab
             app.SimulationPositionTab = uitab(app.SimulationViewTabGroup);
             app.SimulationPositionTab.Title = '状态响应对比';
 
-            % Create SimulationPositionGrid
             app.SimulationPositionHostGrid = uigridlayout(app.SimulationPositionTab, [1 1]);
             app.SimulationPositionHostGrid.Padding = [0 0 0 0];
             app.SimulationPositionCaseTabGroup = uitabgroup(app.SimulationPositionHostGrid);
@@ -3480,55 +3106,45 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.SimulationPositionGrid = uigridlayout(app.SimulationNominalPositionTab);
             app.SimulationPositionGrid.Padding = [8 8 8 8];
 
-            % Create SimulationAxes
             app.SimulationAxes = uiaxes(app.SimulationPositionGrid);
             app.SimulationAxes.Layout.Row = 1;
             app.SimulationAxes.Layout.Column = 1;
 
-            % Create SimulationAttitudeAxes
             app.SimulationAttitudeAxes = uiaxes(app.SimulationPositionGrid);
             app.SimulationAttitudeAxes.Layout.Row = 1;
             app.SimulationAttitudeAxes.Layout.Column = 2;
 
-            % Create SimulationPositionErrorAxes
             app.SimulationPositionErrorAxes = uiaxes(app.SimulationPositionGrid);
             app.SimulationPositionErrorAxes.Layout.Row = 2;
             app.SimulationPositionErrorAxes.Layout.Column = 1;
 
-            % Create SimulationAttitudeErrorAxes
             app.SimulationAttitudeErrorAxes = uiaxes(app.SimulationPositionGrid);
             app.SimulationAttitudeErrorAxes.Layout.Row = 2;
             app.SimulationAttitudeErrorAxes.Layout.Column = 2;
 
-            % Create GenerateAllocationButton_2
             app.GenerateAllocationButton_2 = uibutton(app.GridLayout10, 'push');
             app.GenerateAllocationButton_2.Layout.Row = 1;
             app.GenerateAllocationButton_2.Layout.Column = 4;
             app.GenerateAllocationButton_2.Text = '运行闭环仿真';
 
-            % Create StartOptimizationButton_10
             app.StartOptimizationButton_10 = uibutton(app.GridLayout10, 'push');
             app.StartOptimizationButton_10.Layout.Row = 1;
             app.StartOptimizationButton_10.Layout.Column = 3;
             app.StartOptimizationButton_10.Text = '布局选择';
 
-            % Create StartOptimizationButton_11
             app.StartOptimizationButton_11 = uibutton(app.GridLayout10, 'push');
             app.StartOptimizationButton_11.Layout.Row = 1;
             app.StartOptimizationButton_11.Layout.Column = 2;
             app.StartOptimizationButton_11.Text = '条件设置';
 
-            % Create AllocationTab
             app.AllocationTab = uitab(app.TabGroup);
             app.AllocationTab.Title = '调用策略';
 
-            % Create GridLayout9
             app.GridLayout9 = uigridlayout(app.AllocationTab);
             app.GridLayout9.ColumnWidth = {'1x', 104, 104, 200};
             app.GridLayout9.RowHeight = {55, '1x'};
             app.GridLayout9.Padding = [22 18 22 18];
 
-            % Create Label9
             app.Label9 = uilabel(app.GridLayout9);
             app.Label9.FontSize = 22;
             app.Label9.FontWeight = 'bold';
@@ -3537,64 +3153,53 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label9.Layout.Column = 1;
             app.Label9.Text = '推力器调用策略';
 
-            % Create AllocationViewTabGroup
             app.AllocationViewTabGroup = uitabgroup(app.GridLayout9);
             app.AllocationViewTabGroup.Layout.Row = 2;
             app.AllocationViewTabGroup.Layout.Column = [1 4];
 
-            % Create AllocationStrategyTab
             app.AllocationStrategyTab = uitab(app.AllocationViewTabGroup);
             app.AllocationStrategyTab.Title = '六轴推力器分配';
 
-            % Create AllocationStrategyGrid
             app.AllocationStrategyGrid = uigridlayout(app.AllocationStrategyTab);
             app.AllocationStrategyGrid.ColumnWidth = {'1x'};
             app.AllocationStrategyGrid.RowHeight = {'1x'};
 
-            % Create AllocationStrategyTable
             app.AllocationStrategyTable = uitable(app.AllocationStrategyGrid);
             app.AllocationStrategyTable.ColumnName = {'控制类型'; '标况下调用（原布局）'; '故障下调用（原布局）'; '调用状态（原布局）'};
             app.AllocationStrategyTable.RowName = {};
             app.AllocationStrategyTable.Layout.Row = 1;
             app.AllocationStrategyTable.Layout.Column = 1;
 
-            % Create GenerateAllocationButton
             app.GenerateAllocationButton = uibutton(app.GridLayout9, 'push');
             app.GenerateAllocationButton.ButtonPushedFcn = createCallbackFcn(app, @GenerateAllocationButtonPushed, true);
             app.GenerateAllocationButton.Layout.Row = 1;
             app.GenerateAllocationButton.Layout.Column = 4;
             app.GenerateAllocationButton.Text = '执行调用策略';
 
-            % Create StartOptimizationButton_8
             app.StartOptimizationButton_8 = uibutton(app.GridLayout9, 'push');
             app.StartOptimizationButton_8.Layout.Row = 1;
             app.StartOptimizationButton_8.Layout.Column = 3;
             app.StartOptimizationButton_8.Text = '布局选择';
 
-            % Create StartOptimizationButton_9
             app.StartOptimizationButton_9 = uibutton(app.GridLayout9, 'push');
             app.StartOptimizationButton_9.Layout.Row = 1;
             app.StartOptimizationButton_9.Layout.Column = 2;
             app.StartOptimizationButton_9.Text = '条件设置';
 
-            % Create ReconfigDesignTab
             app.ReconfigDesignTab = uitab(app.TabGroup);
             app.ReconfigDesignTab.Title = '可重构评价';
 
-            % Create GridLayout25
             app.GridLayout25 = uigridlayout(app.ReconfigDesignTab);
             app.GridLayout25.ColumnWidth = {'1.1x', 104, 104, 200};
             app.GridLayout25.RowHeight = {55, '1x'};
             app.GridLayout25.Padding = [22 18 22 18];
 
-            % Create MetricsEvaluateButton
             app.MetricsEvaluateButton = uibutton(app.GridLayout25, 'push');
             app.MetricsEvaluateButton.ButtonPushedFcn = createCallbackFcn(app, @MetricsEvaluateButtonPushed, true);
             app.MetricsEvaluateButton.Layout.Row = 1;
             app.MetricsEvaluateButton.Layout.Column = 4;
             app.MetricsEvaluateButton.Text = '可重构性评价';
 
-            % Create Label41
             app.Label41 = uilabel(app.GridLayout25);
             app.Label41.FontSize = 22;
             app.Label41.FontWeight = 'bold';
@@ -3603,124 +3208,59 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label41.Layout.Column = 1;
             app.Label41.Text = '可重构性评价指标';
 
-            % Create MetricsViewTabGroup
             app.MetricsViewTabGroup = uitabgroup(app.GridLayout25);
             app.MetricsViewTabGroup.Layout.Row = 2;
             app.MetricsViewTabGroup.Layout.Column = [1 4];
 
-%{
-            % Create MetricsSingleFaultTab
-            app.MetricsSingleFaultTab = uitab(app.MetricsViewTabGroup);
-            app.MetricsSingleFaultTab.Title = '综合评价';
-
-            % Create MetricsSingleFaultGrid
-            app.MetricsSingleFaultGrid = uigridlayout(app.MetricsSingleFaultTab);
-            app.MetricsSingleFaultGrid.ColumnWidth = {'1x'};
-            app.MetricsSingleFaultGrid.RowHeight = {44, '1x'};
-
-            % Create SingleFaultInfoLabel
-            app.SingleFaultInfoLabel = uilabel(app.MetricsSingleFaultGrid);
-            app.SingleFaultInfoLabel.Layout.Row = 1;
-            app.SingleFaultInfoLabel.Layout.Column = 1;
-            app.SingleFaultInfoLabel.Text = '';
-            app.SingleFaultInfoLabel.WordWrap = 'on';
-
-            % Create SingleFaultTable
-            app.SingleFaultTable = uitable(app.MetricsSingleFaultGrid);
-            app.SingleFaultTable.ColumnName = {'故障推力器编号'};
-            app.SingleFaultTable.RowName = {};
-            app.SingleFaultTable.Layout.Row = 2;
-            app.SingleFaultTable.Layout.Column = 1;
-
-            % 策略明细单独展示，保留原综合评价表及全部图页。
-            % 姿轨干扰组件停用，原实现保留供后续闭环仿真使用。
-%             app.MetricsPolicyTab = uitab(app.MetricsViewTabGroup);
-%             % 原页名保留：策略能力与干扰。
-%             app.MetricsPolicyTab.Title = '姿轨干扰';
-%             app.MetricsPolicyGrid = uigridlayout(app.MetricsPolicyTab,[2,1]);
-%             % 原行高：app.MetricsPolicyGrid.RowHeight = {60,'1x'};
-%             app.MetricsPolicyGrid.RowHeight = {76,'1x'};
-%             app.PolicyInfoLabel = uilabel(app.MetricsPolicyGrid,'WordWrap','on');
-%             app.PolicyInfoLabel.Layout.Row = 1;
-%             app.PolicyDetailTable = uitable(app.MetricsPolicyGrid,'RowName',{});
-%             app.PolicyDetailTable.Layout.Row = 2;
-%
-
-%}
-            % Create MetricsChartsTab
             app.MetricsChartsTab = uitab(app.MetricsViewTabGroup);
             app.MetricsChartsTab.Title = '归一化指标';
 
-            % Create MetricsChartsGrid
             app.MetricsChartsGrid = uigridlayout(app.MetricsChartsTab);
             app.MetricsChartsGrid.Padding = [8 8 8 8];
             app.MetricsChartsGrid.RowHeight = {'1x'};
             app.MetricsChartsGrid.ColumnWidth = {'1x','1x'};
 
-            % Create MetricsJcAxes
             app.MetricsJcAxes = uiaxes(app.MetricsChartsGrid);
             app.MetricsJcAxes.Layout.Row = 1;
             app.MetricsJcAxes.Layout.Column = 1;
 
-            % Create MetricsJoAxes
             app.MetricsJoAxes = uiaxes(app.MetricsChartsGrid);
             app.MetricsJoAxes.Layout.Row = 1;
             app.MetricsJoAxes.Layout.Column = 2;
 
-%{
-            % Create MetricsJtAxes
-            app.MetricsJtAxes = uiaxes(app.MetricsChartsGrid);
-            app.MetricsJtAxes.Layout.Row = 2;
-            app.MetricsJtAxes.Layout.Column = 1;
-
-            % Create MetricsJfAxes
-            app.MetricsJfAxes = uiaxes(app.MetricsChartsGrid);
-            app.MetricsJfAxes.Layout.Row = 2;
-            app.MetricsJfAxes.Layout.Column = 2;
-
-%}
-            % Create MetricsAnglesTab
             app.MetricsAnglesTab = uitab(app.MetricsViewTabGroup);
             app.MetricsAnglesTab.Title = '可诊断性';
 
-            % Create MetricsAnglesGrid
             app.MetricsAnglesGrid = uigridlayout(app.MetricsAnglesTab);
             app.MetricsAnglesGrid.ColumnWidth = {'1x'};
             app.MetricsAnglesGrid.RowHeight = {'1x'};
             app.MetricsAnglesGrid.Padding = [8 8 8 8];
 
-            % Create MetricsAngleAxes1
             app.MetricsAngleAxes1 = uiaxes(app.MetricsAnglesGrid);
             app.MetricsAngleAxes1.Layout.Row = 1;
             app.MetricsAngleAxes1.Layout.Column = 1;
 
-            % Create MetricsAngleAxes2
             app.MetricsAngleAxes2 = uiaxes(app.MetricsAnglesGrid);
             app.MetricsAngleAxes2.Layout.Row = 1;
             app.MetricsAngleAxes2.Layout.Column = 1;
             app.MetricsAngleAxes2.Visible = 'off';
 
-            % Create MetricsAngleAxes3
             app.MetricsAngleAxes3 = uiaxes(app.MetricsAnglesGrid);
             app.MetricsAngleAxes3.Layout.Row = 1;
             app.MetricsAngleAxes3.Layout.Column = 1;
             app.MetricsAngleAxes3.Visible = 'off';
 
-            % Create MetricsControlTab
             app.MetricsControlTab = uitab(app.MetricsViewTabGroup);
             app.MetricsControlTab.Title = '控制能力';
 
-            % Create MetricsControlGrid
             app.MetricsControlGrid = uigridlayout(app.MetricsControlTab);
             app.MetricsControlGrid.RowHeight = {'1x'};
             app.MetricsControlGrid.Padding = [8 8 8 8];
 
-            % Create MetricsTorqueAxes
             app.MetricsTorqueAxes = uiaxes(app.MetricsControlGrid);
             app.MetricsTorqueAxes.Layout.Row = 1;
             app.MetricsTorqueAxes.Layout.Column = 2;
 
-            % Create MetricsForceAxes
             app.MetricsForceAxes = uiaxes(app.MetricsControlGrid);
             app.MetricsForceAxes.Layout.Row = 1;
             app.MetricsForceAxes.Layout.Column = 1;
@@ -3728,60 +3268,49 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.MetricsViewTabGroup.Children = [app.MetricsControlTab;app.MetricsAnglesTab;app.MetricsChartsTab];
             app.MetricsViewTabGroup.SelectedTab = app.MetricsControlTab;
 
-            % Create StartOptimizationButton_6
             app.StartOptimizationButton_6 = uibutton(app.GridLayout25, 'push');
             app.StartOptimizationButton_6.Layout.Row = 1;
             app.StartOptimizationButton_6.Layout.Column = 3;
             app.StartOptimizationButton_6.Text = '布局选择';
 
-            % Create StartOptimizationButton_7
             app.StartOptimizationButton_7 = uibutton(app.GridLayout25, 'push');
             app.StartOptimizationButton_7.Layout.Row = 1;
             app.StartOptimizationButton_7.Layout.Column = 2;
             app.StartOptimizationButton_7.Text = '条件设置';
 
-            % Create EvaluationTab
             app.EvaluationTab = uitab(app.TabGroup);
             app.EvaluationTab.Title = '可重构判断';
 
-            % Create GridLayout8
             app.GridLayout8 = uigridlayout(app.EvaluationTab);
             app.GridLayout8.ColumnWidth = {'1x', 104, 104, 200};
             app.GridLayout8.RowHeight = {55, '1x'};
             app.GridLayout8.Padding = [22 18 22 18];
 
-            % Create JudgmentViewTabGroup
             app.JudgmentViewTabGroup = uitabgroup(app.GridLayout8);
             app.JudgmentViewTabGroup.Layout.Row = 2;
             app.JudgmentViewTabGroup.Layout.Column = [1 4];
 
-            % Create JudgmentDetailTab
             app.JudgmentDetailTab = uitab(app.JudgmentViewTabGroup);
             app.JudgmentDetailTab.Title = '可重构性判断';
 
-            % Create JudgmentDetailGrid
             app.JudgmentDetailGrid = uigridlayout(app.JudgmentDetailTab);
             app.JudgmentDetailGrid.ColumnWidth = {'1x'};
             app.JudgmentDetailGrid.RowHeight = {'1x'};
 
-            % Create EvaluationTable
             app.EvaluationTable = uitable(app.JudgmentDetailGrid);
-%             app.EvaluationTable.ColumnName = {'故障编号'; '时序验证力/N'; '时序验证力矩/Nm'; '归一化最弱轴'; '理论单轴力/N'; '理论单轴力矩/Nm'; '时序验证方向/12'; '等脉宽方向/12'; '参考通过/%'; '判断结果'};
+
             app.EvaluationTable.ColumnName = {'故障编号'; '理论力裕度/N'; '理论力矩裕度/Nm'; '可重构判断'};
             app.EvaluationTable.RowName = {};
             app.EvaluationTable.Layout.Row = 1;
             app.EvaluationTable.Layout.Column = 1;
 
-            % Create JudgmentSummaryTab
             app.JudgmentSummaryTab = uitab(app.JudgmentViewTabGroup);
             app.JudgmentSummaryTab.Title = '不同布局对比';
 
-            % Create JudgmentSummaryGrid
             app.JudgmentSummaryGrid = uigridlayout(app.JudgmentSummaryTab);
             app.JudgmentSummaryGrid.ColumnWidth = {'1x'};
             app.JudgmentSummaryGrid.RowHeight = {'1x'};
 
-            % Create JudgmentSummaryTable
             app.JudgmentSummaryTable = uitable(app.JudgmentSummaryGrid);
             app.JudgmentSummaryTable.ColumnName = {'布局方案'; '故障数量'; '故障状态'; '可重构数'; '不可重构数'};
             app.JudgmentSummaryTable.RowName = {};
@@ -3790,7 +3319,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
 
             app.JudgmentViewTabGroup.SelectedTab = app.JudgmentDetailTab;
 
-            % Create Label8
             app.Label8 = uilabel(app.GridLayout8);
             app.Label8.FontSize = 22;
             app.Label8.FontWeight = 'bold';
@@ -3799,36 +3327,30 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label8.Layout.Column = 1;
             app.Label8.Text = '可重构性判断准则';
 
-            % Create StartOptimizationButton_2
             app.StartOptimizationButton_2 = uibutton(app.GridLayout8, 'push');
             app.StartOptimizationButton_2.ButtonPushedFcn = createCallbackFcn(app, @EvaluateButtonPushed, true);
             app.StartOptimizationButton_2.Layout.Row = 1;
             app.StartOptimizationButton_2.Layout.Column = 4;
             app.StartOptimizationButton_2.Text = '可重构性判断';
 
-            % Create StartOptimizationButton_4
             app.StartOptimizationButton_4 = uibutton(app.GridLayout8, 'push');
             app.StartOptimizationButton_4.Layout.Row = 1;
             app.StartOptimizationButton_4.Layout.Column = 3;
             app.StartOptimizationButton_4.Text = '布局选择';
 
-            % Create StartOptimizationButton_5
             app.StartOptimizationButton_5 = uibutton(app.GridLayout8, 'push');
             app.StartOptimizationButton_5.Layout.Row = 1;
             app.StartOptimizationButton_5.Layout.Column = 2;
             app.StartOptimizationButton_5.Text = '条件设置';
 
-            % Create OptimizationTab
             app.OptimizationTab = uitab(app.TabGroup);
             app.OptimizationTab.Title = '配置优化';
 
-            % Create GridLayout7
             app.GridLayout7 = uigridlayout(app.OptimizationTab);
             app.GridLayout7.ColumnWidth = {400, '1x', 104, 104};
             app.GridLayout7.RowHeight = {55, 260, 'fit', 55};
             app.GridLayout7.Padding = [22 18 22 18];
 
-            % Create LayoutTemplateDropDown
             app.LayoutTemplateDropDown = uidropdown(app.GridLayout7);
             app.LayoutTemplateDropDown.Items = {'原布局'};
             app.LayoutTemplateDropDown.ValueChangedFcn = createCallbackFcn(app, @LayoutTemplateDropDownValueChanged, true);
@@ -3836,43 +3358,35 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.LayoutTemplateDropDown.Layout.Column = [3 4];
             app.LayoutTemplateDropDown.Value = '原布局';
 
-            % Create ApplyLayoutButton_2
             app.ApplyLayoutButton_2 = uibutton(app.GridLayout7, 'push');
             app.ApplyLayoutButton_2.ButtonPushedFcn = createCallbackFcn(app, @ImportLayoutButtonPushed, true);
             app.ApplyLayoutButton_2.Layout.Row = 4;
             app.ApplyLayoutButton_2.Layout.Column = 3;
             app.ApplyLayoutButton_2.Text = '导入布局';
 
-            % Create LayoutViewTabGroup
             app.LayoutViewTabGroup = uitabgroup(app.GridLayout7);
             app.LayoutViewTabGroup.Layout.Row = [2 3];
             app.LayoutViewTabGroup.Layout.Column = [2 4];
 
-            % Create Layout3DTab
             app.Layout3DTab = uitab(app.LayoutViewTabGroup);
             app.Layout3DTab.Title = '当前布局';
 
-            % Create Layout3DGrid
             app.Layout3DGrid = uigridlayout(app.Layout3DTab);
             app.Layout3DGrid.ColumnWidth = {'1x'};
             app.Layout3DGrid.RowHeight = {'1x'};
 
-            % Create LayoutAxes
             app.LayoutAxes = uiaxes(app.Layout3DGrid);
             app.LayoutAxes.Layout.Row = 1;
             app.LayoutAxes.Layout.Column = 1;
 
-            % Create LayoutParametersTab
             app.LayoutParametersTab = uitab(app.LayoutViewTabGroup);
             app.LayoutParametersTab.Title = '布局参数';
 
-            % Create LayoutParametersGrid
             app.LayoutParametersGrid = uigridlayout(app.LayoutParametersTab);
             app.LayoutParametersGrid.ColumnWidth = {'1x'};
             app.LayoutParametersGrid.RowHeight = {'1x'};
             app.LayoutParametersGrid.Padding = [8 8 8 8];
 
-            % Create LayoutTable
             app.LayoutTable = uitable(app.LayoutParametersGrid);
             app.LayoutTable.ColumnName = {'编号'; 'X/mm'; 'Y/mm'; 'Z/mm'; 'Dx'; 'Dy'; 'Dz'; 'α'; 'β'};
             app.LayoutTable.ColumnWidth = {40,58,58,58,58,58,58,80,80};
@@ -3882,36 +3396,30 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.LayoutTable.Layout.Row = 1;
             app.LayoutTable.Layout.Column = 1;
 
-            % Create Panel10_3
             app.Panel10_3 = uipanel(app.GridLayout7);
             app.Panel10_3.Title = '遗传算法设置';
             app.Panel10_3.Layout.Row = 3;
             app.Panel10_3.Layout.Column = 1;
 
-            % Create GridLayout21_3
             app.GridLayout21_3 = uigridlayout(app.Panel10_3);
             app.GridLayout21_3.RowHeight = {26, 38, 26, 38};
 
-            % Create DropDown1
             app.DropDown1 = uidropdown(app.GridLayout21_3);
             app.DropDown1.Items = {'遗传算法（GA）'};
             app.DropDown1.Layout.Row = 4;
             app.DropDown1.Layout.Column = 1;
             app.DropDown1.Value = '遗传算法（GA）';
 
-            % Create Label37
             app.Label37 = uilabel(app.GridLayout21_3);
             app.Label37.Layout.Row = 3;
             app.Label37.Layout.Column = 1;
             app.Label37.Text = '优化算法';
 
-            % Create FunctionToleranceLabel
             app.FunctionToleranceLabel = uilabel(app.GridLayout21_3);
             app.FunctionToleranceLabel.Layout.Row = 3;
             app.FunctionToleranceLabel.Layout.Column = 2;
             app.FunctionToleranceLabel.Text = '函数收敛容差';
 
-            % Create FunctionToleranceField
             app.FunctionToleranceField = uieditfield(app.GridLayout21_3, 'numeric');
             app.FunctionToleranceField.Limits = [1e-12 1];
             app.FunctionToleranceField.Layout.Row = 4;
@@ -3920,7 +3428,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.FunctionToleranceField.Enable = 'on';
             app.FunctionToleranceField.Tooltip = '遗传算法目标函数的收敛容差。';
 
-            % Create GenerationField_3
             app.GenerationField_3 = uieditfield(app.GridLayout21_3, 'numeric');
             app.GenerationField_3.Limits = [1 10000];
             app.GenerationField_3.HorizontalAlignment = 'left';
@@ -3928,14 +3435,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.GenerationField_3.Layout.Column = 2;
             app.GenerationField_3.Value = 100;
 
-            % Create Label36_3
             app.Label36_3 = uilabel(app.GridLayout21_3);
             app.Label36_3.Layout.Row = 1;
             app.Label36_3.Layout.Column = 2;
             app.Label36_3.Text = '最大迭代代数';
             app.GenerationField_3.Tooltip = '遗传算法最多演化的代数。';
 
-            % Create PopulationField
             app.PopulationField = uieditfield(app.GridLayout21_3, 'numeric');
             app.PopulationField.Limits = [4 10000];
             app.PopulationField.HorizontalAlignment = 'left';
@@ -3943,19 +3448,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.PopulationField.Layout.Column = 1;
             app.PopulationField.Value = 500;
 
-            % Create Label35_3
             app.Label35_3 = uilabel(app.GridLayout21_3);
             app.Label35_3.Layout.Row = 1;
             app.Label35_3.Layout.Column = 1;
             app.Label35_3.Text = '种群大小';
 
-            % Create ThrusterPanel_2
             app.ThrusterPanel_2 = uipanel(app.GridLayout7);
             app.ThrusterPanel_2.Title = '安装约束';
             app.ThrusterPanel_2.Layout.Row = 2;
             app.ThrusterPanel_2.Layout.Column = 1;
 
-            % Create ThrusterGrid_2
             app.ThrusterGrid_2 = uigridlayout(app.ThrusterPanel_2);
             app.ThrusterGrid_2.ColumnWidth = {67, 70, '1x', 67, 70, '1x'};
             app.ThrusterGrid_2.RowHeight = {34, 34, 34, 34};
@@ -3981,13 +3483,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.AngleStepUnitLabel.Layout.Row=4; app.AngleStepUnitLabel.Layout.Column=6;
             app.AngleStepUnitLabel.Text='deg';
 
-            % Create Label24_33
             app.Label24_33 = uilabel(app.ThrusterGrid_2);
             app.Label24_33.Layout.Row = 1;
             app.Label24_33.Layout.Column = 6;
             app.Label24_33.Text = 'mm';
 
-            % Create FmaxField_4
             app.FmaxField_4 = uieditfield(app.ThrusterGrid_2, 'numeric');
             app.FmaxField_4.Limits = [eps Inf];
             app.FmaxField_4.Layout.Row = 1;
@@ -3995,116 +3495,98 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.FmaxField_4.Value = 4000;
             app.FmaxField_4.Tooltip='两个安装面之间的完整距离X，安装坐标为±X/2，单位mm。';
 
-            % Create Label49_4
             app.Label49_4 = uilabel(app.ThrusterGrid_2);
             app.Label49_4.Layout.Row = 1;
             app.Label49_4.Layout.Column = 4;
             app.Label49_4.Text = '安装间距X';
 
-            % Create Label24_25
             app.Label24_25 = uilabel(app.ThrusterGrid_2);
             app.Label24_25.Layout.Row = 3;
             app.Label24_25.Layout.Column = 6;
             app.Label24_25.Text = 'deg';
 
-            % Create NumericEditField2_6
             app.NumericEditField2_6 = uieditfield(app.ThrusterGrid_2, 'numeric');
             app.NumericEditField2_6.Limits = [0 180];
             app.NumericEditField2_6.Layout.Row = 3;
             app.NumericEditField2_6.Layout.Column = 5;
 
-            % Create Label34_6
             app.Label34_6 = uilabel(app.ThrusterGrid_2);
             app.Label34_6.Layout.Row = 3;
             app.Label34_6.Layout.Column = 4;
             app.Label34_6.Text = '最小夹角θ';
 
-            % Create Label24_24
             app.Label24_24 = uilabel(app.ThrusterGrid_2);
             app.Label24_24.Layout.Row = 3;
             app.Label24_24.Layout.Column = 3;
             app.Label24_24.Text = 'mm';
 
-            % Create NumericEditField2_5
             app.NumericEditField2_5 = uieditfield(app.ThrusterGrid_2, 'numeric');
             app.NumericEditField2_5.Limits = [0 Inf];
             app.NumericEditField2_5.Layout.Row = 3;
             app.NumericEditField2_5.Layout.Column = 2;
 
-            % Create Label34_5
             app.Label34_5 = uilabel(app.ThrusterGrid_2);
             app.Label34_5.Layout.Row = 3;
             app.Label34_5.Layout.Column = 1;
             app.Label34_5.Text = '最小间距d';
 
-            % Create Label24_23
             app.Label24_23 = uilabel(app.ThrusterGrid_2);
             app.Label24_23.Layout.Row = 2;
             app.Label24_23.Layout.Column = 3;
             app.Label24_23.Text = 'mm';
 
-            % Create Label24_22
             app.Label24_22 = uilabel(app.ThrusterGrid_2);
             app.Label24_22.Layout.Row = 2;
             app.Label24_22.Layout.Column = 6;
             app.Label24_22.Text = 'mm';
 
-            % Create Label24_20
             app.Label24_20 = uilabel(app.ThrusterGrid_2);
             app.Label24_20.Layout.Row = 1;
             app.Label24_20.Layout.Column = 3;
             app.Label24_20.Text = '台';
 
-            % Create Label24_19
             app.Label24_19 = uilabel(app.ThrusterGrid_2);
             app.Label24_19.Layout.Row = 1;
             app.Label24_19.Layout.Column = 3;
             app.Label24_19.Text = '';
 
-            % Create Label49_2
             app.Label49_2 = uilabel(app.ThrusterGrid_2);
             app.Label49_2.Layout.Row = 1;
             app.Label49_2.Layout.Column = 1;
             app.Label49_2.Text = '总台数Num';
 
-            % Create FmaxField_2
             app.FmaxField_2 = uieditfield(app.ThrusterGrid_2, 'numeric');
             app.FmaxField_2.Limits = [0 Inf];
             app.FmaxField_2.Layout.Row = 1;
             app.FmaxField_2.Layout.Column = 2;
             app.FmaxField_2.Value = 12;
 
-            % Create NumericEditField1_2
             app.NumericEditField1_2 = uieditfield(app.ThrusterGrid_2, 'numeric');
             app.NumericEditField1_2.Limits = [0 Inf];
             app.NumericEditField1_2.ValueChangedFcn = createCallbackFcn(app, @LayoutBoundaryValueChanged, true);
             app.NumericEditField1_2.Layout.Row = 2;
             app.NumericEditField1_2.Layout.Column = 5;
             app.NumericEditField1_2.Value = 1200;
-            app.NumericEditField1_2.Tooltip='Y方向完整边界长度L，坐标范围为±L/2，单位mm。';
+            app.NumericEditField1_2.Tooltip='Y方向完整边界长度Y，坐标范围为±Y/2，单位mm。';
 
-            % Create Label33_2
             app.Label33_2 = uilabel(app.ThrusterGrid_2);
             app.Label33_2.Layout.Row = 2;
             app.Label33_2.Layout.Column = 4;
-            app.Label33_2.Text = '安装边界L';
+            app.Label33_2.Text = '安装边界Y';
 
-            % Create NumericEditField2_4
             app.NumericEditField2_4 = uieditfield(app.ThrusterGrid_2, 'numeric');
             app.NumericEditField2_4.Limits = [0 Inf];
             app.NumericEditField2_4.ValueChangedFcn = createCallbackFcn(app, @LayoutBoundaryValueChanged, true);
             app.NumericEditField2_4.Layout.Row = 2;
             app.NumericEditField2_4.Layout.Column = 2;
             app.NumericEditField2_4.Value = 1200;
-            app.NumericEditField2_4.Tooltip='Z方向完整边界长度W，坐标范围为±W/2，单位mm。';
+            app.NumericEditField2_4.Tooltip='Z方向完整边界长度Z，坐标范围为±Z/2，单位mm。';
 
-            % Create Label34_4
             app.Label34_4 = uilabel(app.ThrusterGrid_2);
             app.Label34_4.Layout.Row = 2;
             app.Label34_4.Layout.Column = 1;
-            app.Label34_4.Text = '安装边界W';
+            app.Label34_4.Text = '安装边界Z';
 
-            % Create Label7
             app.Label7 = uilabel(app.GridLayout7);
             app.Label7.FontSize = 22;
             app.Label7.FontWeight = 'bold';
@@ -4113,14 +3595,12 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label7.Layout.Column = 1;
             app.Label7.Text = '布局配置优化';
 
-            % Create DeleteLayoutButton
             app.DeleteLayoutButton = uibutton(app.GridLayout7, 'push');
             app.DeleteLayoutButton.ButtonPushedFcn = createCallbackFcn(app, @DeleteLayoutButtonPushed, true);
             app.DeleteLayoutButton.Layout.Row = 4;
             app.DeleteLayoutButton.Layout.Column = 4;
             app.DeleteLayoutButton.Text = '删除布局';
 
-            % Create ParameterFileGrid_3
             app.ParameterFileGrid_3 = uigridlayout(app.GridLayout7);
             app.ParameterFileGrid_3.ColumnWidth = {'1x', 146};
             app.ParameterFileGrid_3.RowHeight = {55};
@@ -4128,25 +3608,21 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.ParameterFileGrid_3.Layout.Row = 4;
             app.ParameterFileGrid_3.Layout.Column = 1;
 
-            % Create StartOptimizationButton_3
             app.StartOptimizationButton_3 = uibutton(app.ParameterFileGrid_3, 'push');
             app.StartOptimizationButton_3.ButtonPushedFcn = createCallbackFcn(app, @StartOptimizationButtonPushed, true);
             app.StartOptimizationButton_3.Layout.Row = 1;
             app.StartOptimizationButton_3.Layout.Column = 2;
             app.StartOptimizationButton_3.Text = '优化布局';
 
-            % Create ParameterTab
             app.ParameterTab = uitab(app.TabGroup);
             app.ParameterTab.Title = '输入条件';
 
-            % Create GridLayout5
             app.GridLayout5 = uigridlayout(app.ParameterTab);
             app.GridLayout5.ColumnWidth = {'1x', '1x', '1x'};
             app.GridLayout5.RowHeight = {55, 'fit', 'fit', 'fit'};
             app.GridLayout5.ColumnSpacing = 16;
             app.GridLayout5.Padding = [24 18 24 18];
 
-            % Create ParameterFileGrid_2
             app.ParameterFileGrid_2 = uigridlayout(app.GridLayout5);
             app.ParameterFileGrid_2.ColumnWidth = {'1x', 104, 104};
             app.ParameterFileGrid_2.RowHeight = {55};
@@ -4154,257 +3630,203 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.ParameterFileGrid_2.Layout.Row = 4;
             app.ParameterFileGrid_2.Layout.Column = 3;
 
-            % Create Button2_4
             app.Button2_4 = uibutton(app.ParameterFileGrid_2, 'push');
             app.Button2_4.ButtonPushedFcn = createCallbackFcn(app, @LoadParameterButtonPushed, true);
             app.Button2_4.Layout.Row = 1;
             app.Button2_4.Layout.Column = 3;
             app.Button2_4.Text = '加载参数文件';
 
-            % Create Button2_2
             app.Button2_2 = uibutton(app.ParameterFileGrid_2, 'push');
             app.Button2_2.ButtonPushedFcn = createCallbackFcn(app, @ResetParameterButtonPushed, true);
             app.Button2_2.Layout.Row = 1;
             app.Button2_2.Layout.Column = 2;
             app.Button2_2.Text = '恢复默认设置';
 
-            % Create ThrusterPanel_3
             app.ThrusterPanel_3 = uipanel(app.GridLayout5);
             app.ThrusterPanel_3.Title = '推力器';
             app.ThrusterPanel_3.Layout.Row = 3;
             app.ThrusterPanel_3.Layout.Column = 2;
 
-            % Create ThrusterGrid_3
             app.ThrusterGrid_3 = uigridlayout(app.ThrusterPanel_3);
             app.ThrusterGrid_3.ColumnWidth = {67, 70, 55};
             app.ThrusterGrid_3.RowHeight = {34, 34};
 
-            % Create Label24_28
             app.Label24_28 = uilabel(app.ThrusterGrid_3);
             app.Label24_28.Layout.Row = 2;
             app.Label24_28.Layout.Column = 3;
             app.Label24_28.Text = 's';
 
-            % Create Label24_27
             app.Label24_27 = uilabel(app.ThrusterGrid_3);
             app.Label24_27.Layout.Row = 1;
             app.Label24_27.Layout.Column = 3;
             app.Label24_27.Text = 'N';
 
-            % Create Label24_26
             app.Label24_26 = uilabel(app.ThrusterGrid_3);
             app.Label24_26.Layout.Row = 1;
             app.Label24_26.Layout.Column = 3;
             app.Label24_26.Text = '';
 
-            % Create Label49_3
             app.Label49_3 = uilabel(app.ThrusterGrid_3);
             app.Label49_3.Layout.Row = 1;
             app.Label49_3.Layout.Column = 1;
             app.Label49_3.Text = '标称推力F';
 
-            % Create FmaxField_3
             app.FmaxField_3 = uieditfield(app.ThrusterGrid_3, 'numeric');
             app.FmaxField_3.Limits = [0 Inf];
             app.FmaxField_3.Layout.Row = 1;
             app.FmaxField_3.Layout.Column = 2;
             app.FmaxField_3.Value = 10;
 
-            % Create Label50_3
             app.Label50_3 = uilabel(app.ThrusterGrid_3);
             app.Label50_3.Layout.Row = 2;
             app.Label50_3.Layout.Column = 1;
             app.Label50_3.Text = '最小脉宽t';
 
-            % Create MinPulseField_3
             app.MinPulseField_3 = uieditfield(app.ThrusterGrid_3, 'numeric');
             app.MinPulseField_3.Limits = [0 Inf];
             app.MinPulseField_3.Layout.Row = 2;
             app.MinPulseField_3.Layout.Column = 2;
             app.MinPulseField_3.Value = 0.02;
 
-            % Create Panel8
             app.Panel8 = uipanel(app.GridLayout5);
             app.Panel8.Title = '任务场景';
             app.Panel8.Layout.Row = [2 3];
             app.Panel8.Layout.Column = 1;
 
-            % Create GridLayout19
             app.GridLayout19 = uigridlayout(app.Panel8);
             app.GridLayout19.ColumnWidth = {'fit', 70, 55};
             app.GridLayout19.RowHeight = {34, 34, 34, 34, 34, 34};
 
-            % Create MinPulseField_4
             app.MinPulseField_4 = uieditfield(app.GridLayout19, 'numeric');
             app.MinPulseField_4.Limits = [0 Inf];
             app.MinPulseField_4.Layout.Row = 6;
             app.MinPulseField_4.Layout.Column = 2;
             app.MinPulseField_4.Value = 0.005;
 
-            % Create Label24_32
             app.Label24_32 = uilabel(app.GridLayout19);
             app.Label24_32.Layout.Row = 6;
             app.Label24_32.Layout.Column = 3;
             app.Label24_32.Text = 's';
 
-            % Create Label38_5
             app.Label38_5 = uilabel(app.GridLayout19);
             app.Label38_5.Layout.Row = 6;
             app.Label38_5.Layout.Column = 1;
             app.Label38_5.Text = '时间步长dt';
 
-            % Create Label24_6
             app.Label24_6 = uilabel(app.GridLayout19);
             app.Label24_6.Layout.Row = 5;
             app.Label24_6.Layout.Column = 3;
             app.Label24_6.Text = 's';
 
-            % Create Label24_5
             app.Label24_5 = uilabel(app.GridLayout19);
             app.Label24_5.Layout.Row = 4;
             app.Label24_5.Layout.Column = 3;
             app.Label24_5.Text = 'deg';
 
-            % Create Label24_4
             app.Label24_4 = uilabel(app.GridLayout19);
             app.Label24_4.Layout.Row = 3;
             app.Label24_4.Layout.Column = 3;
             app.Label24_4.Text = 'deg';
 
-            % Create Label24_3
             app.Label24_3 = uilabel(app.GridLayout19);
             app.Label24_3.Layout.Row = 2;
             app.Label24_3.Layout.Column = 3;
             app.Label24_3.Text = 'm';
 
-            % Create Label24_2
             app.Label24_2 = uilabel(app.GridLayout19);
             app.Label24_2.Layout.Row = 1;
             app.Label24_2.Layout.Column = 3;
             app.Label24_2.Text = 'm';
 
-            % Create EditField4
             app.EditField4 = uieditfield(app.GridLayout19, 'text');
             app.EditField4.HorizontalAlignment = 'right';
             app.EditField4.Layout.Row = 4;
             app.EditField4.Layout.Column = 2;
             app.EditField4.Value = '[5,25,35]';
 
-            % Create Label27
             app.Label27 = uilabel(app.GridLayout19);
             app.Label27.Layout.Row = 4;
             app.Label27.Layout.Column = 1;
             app.Label27.Text = '目标姿态et';
 
-            % Create EditField3
             app.EditField3 = uieditfield(app.GridLayout19, 'text');
             app.EditField3.HorizontalAlignment = 'right';
             app.EditField3.Layout.Row = 3;
             app.EditField3.Layout.Column = 2;
             app.EditField3.Value = '[0,15,55]';
 
-            % Create Label26
             app.Label26 = uilabel(app.GridLayout19);
             app.Label26.Layout.Row = 3;
             app.Label26.Layout.Column = 1;
             app.Label26.Text = '初始姿态e0';
 
-            % Create EditField2
             app.EditField2 = uieditfield(app.GridLayout19, 'text');
             app.EditField2.HorizontalAlignment = 'right';
             app.EditField2.Layout.Row = 2;
             app.EditField2.Layout.Column = 2;
             app.EditField2.Value = '[5,25,35]';
 
-            % Create Label25
             app.Label25 = uilabel(app.GridLayout19);
             app.Label25.Layout.Row = 2;
             app.Label25.Layout.Column = 1;
             app.Label25.Text = '目标位置rt';
 
-            % Create EditField1
             app.EditField1 = uieditfield(app.GridLayout19, 'text');
             app.EditField1.HorizontalAlignment = 'right';
             app.EditField1.Layout.Row = 1;
             app.EditField1.Layout.Column = 2;
             app.EditField1.Value = '[0,15,55]';
 
-            % Create Label24
             app.Label24 = uilabel(app.GridLayout19);
             app.Label24.Layout.Row = 1;
             app.Label24.Layout.Column = 1;
             app.Label24.Text = '初始位置r0';
 
-            % Create SimulationTimeField
             app.SimulationTimeField = uieditfield(app.GridLayout19, 'numeric');
             app.SimulationTimeField.Limits = [1 Inf];
             app.SimulationTimeField.Layout.Row = 5;
             app.SimulationTimeField.Layout.Column = 2;
             app.SimulationTimeField.Value = 2000;
 
-            % Create Label38
             app.Label38 = uilabel(app.GridLayout19);
             app.Label38.Layout.Row = 5;
             app.Label38.Layout.Column = 1;
             app.Label38.Text = '仿真时间Ts';
 
-%{
-            % Create Label50_6
-            app.Label50_6 = uilabel(app.GridLayout19);
-            app.Label50_6.Layout.Row = 7;
-            app.Label50_6.Layout.Column = 1;
-            app.Label50_6.Text = '调用策略';
-
-            % Create AllocationModeDropDown_2
-            app.AllocationModeDropDown_2 = uidropdown(app.GridLayout19);
-            app.AllocationModeDropDown_2.Items = {'异步分时复用', '同步分时复用', '联合优化复用'};
-            app.AllocationModeDropDown_2.Layout.Row = 7;
-            app.AllocationModeDropDown_2.Layout.Column = [2 3];
-%            app.AllocationModeDropDown_2.Value = '异步分时复用';
-
-%}
-            % Create SpacecraftPanel
             app.SpacecraftPanel = uipanel(app.GridLayout5);
             app.SpacecraftPanel.Title = '飞行器';
             app.SpacecraftPanel.Layout.Row = 2;
             app.SpacecraftPanel.Layout.Column = 2;
 
-            % Create SpacecraftGrid
             app.SpacecraftGrid = uigridlayout(app.SpacecraftPanel);
             app.SpacecraftGrid.ColumnWidth = {67, 70, '1x'};
             app.SpacecraftGrid.RowHeight = {34, 34, 34, 34};
 
-            % Create Label24_10
             app.Label24_10 = uilabel(app.SpacecraftGrid);
             app.Label24_10.Layout.Row = 4;
             app.Label24_10.Layout.Column = 3;
             app.Label24_10.Text = 'kg·m^2';
 
-            % Create Label24_9
             app.Label24_9 = uilabel(app.SpacecraftGrid);
             app.Label24_9.Layout.Row = 3;
             app.Label24_9.Layout.Column = 3;
             app.Label24_9.Text = 'kg·m^2';
 
-            % Create Label24_8
             app.Label24_8 = uilabel(app.SpacecraftGrid);
             app.Label24_8.Layout.Row = 2;
             app.Label24_8.Layout.Column = 3;
             app.Label24_8.Text = 'kg·m^2';
 
-            % Create Label24_7
             app.Label24_7 = uilabel(app.SpacecraftGrid);
             app.Label24_7.Layout.Row = 1;
             app.Label24_7.Layout.Column = 3;
             app.Label24_7.Text = 'kg';
 
-            % Create Label43
             app.Label43 = uilabel(app.SpacecraftGrid);
             app.Label43.Layout.Row = 1;
             app.Label43.Layout.Column = 1;
             app.Label43.Text = '质量m';
 
-            % Create MassField
             app.MassField = uieditfield(app.SpacecraftGrid, 'numeric');
             app.MassField.Limits = [0 Inf];
             app.MassField.ValueDisplayFormat = '%.0f';
@@ -4412,13 +3834,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.MassField.Layout.Column = 2;
             app.MassField.Value = 3700;
 
-            % Create Label44
             app.Label44 = uilabel(app.SpacecraftGrid);
             app.Label44.Layout.Row = 2;
             app.Label44.Layout.Column = 1;
             app.Label44.Text = '主惯量Ixx';
 
-            % Create JxxField
             app.JxxField = uieditfield(app.SpacecraftGrid, 'numeric');
             app.JxxField.Limits = [0 Inf];
             app.JxxField.ValueDisplayFormat = '%.0f';
@@ -4426,13 +3846,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.JxxField.Layout.Column = 2;
             app.JxxField.Value = 10000;
 
-            % Create Label45
             app.Label45 = uilabel(app.SpacecraftGrid);
             app.Label45.Layout.Row = 3;
             app.Label45.Layout.Column = 1;
             app.Label45.Text = '主惯量Iyy';
 
-            % Create JyyField
             app.JyyField = uieditfield(app.SpacecraftGrid, 'numeric');
             app.JyyField.Limits = [0 Inf];
             app.JyyField.ValueDisplayFormat = '%.0f';
@@ -4440,13 +3858,11 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.JyyField.Layout.Column = 2;
             app.JyyField.Value = 6000;
 
-            % Create Label46
             app.Label46 = uilabel(app.SpacecraftGrid);
             app.Label46.Layout.Row = 4;
             app.Label46.Layout.Column = 1;
             app.Label46.Text = '主惯量Izz';
 
-            % Create JzzField
             app.JzzField = uieditfield(app.SpacecraftGrid, 'numeric');
             app.JzzField.Limits = [0 Inf];
             app.JzzField.ValueDisplayFormat = '%.0f';
@@ -4454,114 +3870,96 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.JzzField.Layout.Column = 2;
             app.JzzField.Value = 13000;
 
-            % Create ControllerPanel
             app.ControllerPanel = uipanel(app.GridLayout5);
             app.ControllerPanel.Title = '控制器';
             app.ControllerPanel.Layout.Row = [2 3];
             app.ControllerPanel.Layout.Column = 3;
 
-            % Create ControllerGrid
             app.ControllerGrid = uigridlayout(app.ControllerPanel);
             app.ControllerGrid.ColumnWidth = {67, 70, '1x'};
             app.ControllerGrid.RowHeight = {34, 34, 34, 34, 34, 34, 34};
 
-            % Create Label24_11
             app.Label24_11 = uilabel(app.ControllerGrid);
             app.Label24_11.Layout.Row = 1;
             app.Label24_11.Layout.Column = 3;
             app.Label24_11.Text = 's';
 
-            % Create Label47
             app.Label47 = uilabel(app.ControllerGrid);
             app.Label47.Layout.Row = 1;
             app.Label47.Layout.Column = 1;
             app.Label47.Text = '控制周期T';
 
-            % Create ControlPeriodField
             app.ControlPeriodField = uieditfield(app.ControllerGrid, 'numeric');
             app.ControlPeriodField.Limits = [0 Inf];
             app.ControlPeriodField.Layout.Row = 1;
             app.ControlPeriodField.Layout.Column = 2;
             app.ControlPeriodField.Value = 0.4;
 
-            % Create Label47_7
             app.Label47_7 = uilabel(app.ControllerGrid);
             app.Label47_7.Layout.Row = 2;
             app.Label47_7.Layout.Column = 1;
             app.Label47_7.Text = '位置参数Kp';
 
-            % Create Label47_8
             app.Label47_8 = uilabel(app.ControllerGrid);
             app.Label47_8.Layout.Row = 4;
             app.Label47_8.Layout.Column = 1;
             app.Label47_8.Text = '位置参数Kd';
 
-            % Create Label47_9
             app.Label47_9 = uilabel(app.ControllerGrid);
             app.Label47_9.Layout.Row = 5;
             app.Label47_9.Layout.Column = 1;
             app.Label47_9.Text = '姿态参数Kp';
 
-            % Create Label47_10
             app.Label47_10 = uilabel(app.ControllerGrid);
             app.Label47_10.Layout.Row = 6;
             app.Label47_10.Layout.Column = 1;
             app.Label47_10.Text = '姿态参数Ki';
 
-            % Create Label47_11
             app.Label47_11 = uilabel(app.ControllerGrid);
             app.Label47_11.Layout.Row = 7;
             app.Label47_11.Layout.Column = 1;
             app.Label47_11.Text = '姿态参数Kd';
 
-            % Create FmaxField_7
             app.FmaxField_7 = uieditfield(app.ControllerGrid, 'numeric');
             app.FmaxField_7.Limits = [0 Inf];
             app.FmaxField_7.Layout.Row = 2;
             app.FmaxField_7.Layout.Column = 2;
             app.FmaxField_7.Value = 10;
 
-            % Create FmaxField_8
             app.FmaxField_8 = uieditfield(app.ControllerGrid, 'numeric');
             app.FmaxField_8.Limits = [0 Inf];
             app.FmaxField_8.Layout.Row = 4;
             app.FmaxField_8.Layout.Column = 2;
             app.FmaxField_8.Value = 300;
 
-            % Create FmaxField_9
             app.FmaxField_9 = uieditfield(app.ControllerGrid, 'numeric');
             app.FmaxField_9.Limits = [0 Inf];
             app.FmaxField_9.Layout.Row = 5;
             app.FmaxField_9.Layout.Column = 2;
             app.FmaxField_9.Value = 400;
 
-            % Create FmaxField_10
             app.FmaxField_10 = uieditfield(app.ControllerGrid, 'numeric');
             app.FmaxField_10.Limits = [0 Inf];
             app.FmaxField_10.Layout.Row = 6;
             app.FmaxField_10.Layout.Column = 2;
             app.FmaxField_10.Value = 20;
 
-            % Create FmaxField_11
             app.FmaxField_11 = uieditfield(app.ControllerGrid, 'numeric');
             app.FmaxField_11.Limits = [0 Inf];
             app.FmaxField_11.Layout.Row = 7;
             app.FmaxField_11.Layout.Column = 2;
             app.FmaxField_11.Value = 3200;
 
-            % Create FmaxField_12
             app.FmaxField_12 = uieditfield(app.ControllerGrid, 'numeric');
             app.FmaxField_12.Limits = [0 Inf];
             app.FmaxField_12.Layout.Row = 3;
             app.FmaxField_12.Layout.Column = 2;
 
-            % Create Label47_12
             app.Label47_12 = uilabel(app.ControllerGrid);
             app.Label47_12.Layout.Row = 3;
             app.Label47_12.Layout.Column = 1;
             app.Label47_12.Text = '位置参数Ki';
 
-            % Create Label4
             app.Label4 = uilabel(app.GridLayout5);
             app.Label4.FontSize = 22;
             app.Label4.FontWeight = 'bold';
@@ -4570,73 +3968,61 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label4.Layout.Column = 1;
             app.Label4.Text = '输入条件设置';
 
-            % Create ThrusterPanel_4
             app.ThrusterPanel_4 = uipanel(app.GridLayout5);
             app.ThrusterPanel_4.Title = '故障状态';
             app.ThrusterPanel_4.Layout.Row = 4;
             app.ThrusterPanel_4.Layout.Column = 1;
 
-            % Create ThrusterGrid_4
             app.ThrusterGrid_4 = uigridlayout(app.ThrusterPanel_4);
             app.ThrusterGrid_4.ColumnWidth = {67, 70, '1x'};
             app.ThrusterGrid_4.RowHeight = {34, 34, 34};
 
-            % Create Label24_39
             app.Label24_39 = uilabel(app.ThrusterGrid_4);
             app.Label24_39.Layout.Row = 2;
             app.Label24_39.Layout.Column = 3;
             app.Label24_39.Text = 's';
 
-            % Create Label24_40
             app.Label24_40 = uilabel(app.ThrusterGrid_4);
             app.Label24_40.Layout.Row = 1;
             app.Label24_40.Layout.Column = 3;
             app.Label24_40.Text = '台';
 
-            % Create Label49_5
             app.Label49_5 = uilabel(app.ThrusterGrid_4);
             app.Label49_5.Layout.Row = 1;
             app.Label49_5.Layout.Column = 1;
             app.Label49_5.Text = '故障台数';
 
-            % Create FmaxField_5
             app.FmaxField_5 = uieditfield(app.ThrusterGrid_4, 'numeric');
             app.FmaxField_5.Limits = [0 Inf];
             app.FmaxField_5.Layout.Row = 1;
             app.FmaxField_5.Layout.Column = 2;
             app.FmaxField_5.Value = 1;
 
-            % Create Label50_4
             app.Label50_4 = uilabel(app.ThrusterGrid_4);
             app.Label50_4.Layout.Row = 2;
             app.Label50_4.Layout.Column = 1;
             app.Label50_4.Text = '故障时间';
 
-            % Create MinPulseField_5
             app.MinPulseField_5 = uieditfield(app.ThrusterGrid_4, 'numeric');
             app.MinPulseField_5.Limits = [0 Inf];
             app.MinPulseField_5.Layout.Row = 2;
             app.MinPulseField_5.Layout.Column = 2;
             app.MinPulseField_5.Value = 1000;
 
-            % Create Label50_5
             app.Label50_5 = uilabel(app.ThrusterGrid_4);
             app.Label50_5.Layout.Row = 3;
             app.Label50_5.Layout.Column = 1;
             app.Label50_5.Text = '故障编号';
 
-            % Create FmaxField_6
             app.FmaxField_6 = uieditfield(app.ThrusterGrid_4, 'numeric');
             app.FmaxField_6.Limits = [0 Inf];
             app.FmaxField_6.Layout.Row = 3;
             app.FmaxField_6.Layout.Column = 2;
             app.FmaxField_6.Value = 1;
 
-            % Create HomeTab
             app.HomeTab = uitab(app.TabGroup);
             app.HomeTab.Title = '项目首页';
 
-            % Create GridLayout4
             app.GridLayout4 = uigridlayout(app.HomeTab);
             app.GridLayout4.ColumnWidth = {'1x', '1x', '1x'};
             app.GridLayout4.RowHeight = {80, 125, 125, 125};
@@ -4644,19 +4030,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.GridLayout4.RowSpacing = 16;
             app.GridLayout4.Padding = [26 20 26 20];
 
-            % Create HomeSimulationPanel
             app.HomeSimulationPanel = uipanel(app.GridLayout4);
             app.HomeSimulationPanel.BackgroundColor = [0.96 0.96 0.96];
             app.HomeSimulationPanel.Layout.Row = 3;
             app.HomeSimulationPanel.Layout.Column = 3;
 
-            % Create HomeSimulationGrid
             app.HomeSimulationGrid = uigridlayout(app.HomeSimulationPanel);
             app.HomeSimulationGrid.ColumnWidth = {'1x'};
             app.HomeSimulationGrid.RowHeight = {38, '1x'};
             app.HomeSimulationGrid.Padding = [16 12 16 12];
 
-            % Create HomeSimulationTitle
             app.HomeSimulationTitle = uilabel(app.HomeSimulationGrid);
             app.HomeSimulationTitle.FontSize = 17;
             app.HomeSimulationTitle.FontWeight = 'bold';
@@ -4665,7 +4048,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.HomeSimulationTitle.Layout.Column = 1;
             app.HomeSimulationTitle.Text = '闭环仿真';
 
-            % Create HomeSimulationDesc
             app.HomeSimulationDesc = uilabel(app.HomeSimulationGrid);
             app.HomeSimulationDesc.FontSize = 13;
             app.HomeSimulationDesc.FontColor = [0.2 0.27 0.33];
@@ -4673,19 +4055,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.HomeSimulationDesc.Layout.Column = 1;
             app.HomeSimulationDesc.Text = '位置响应｜姿态响应';
 
-            % Create Panel7
             app.Panel7 = uipanel(app.GridLayout4);
             app.Panel7.BackgroundColor = [0.96 0.96 0.96];
             app.Panel7.Layout.Row = 3;
             app.Panel7.Layout.Column = 2;
 
-            % Create GridLayout18
             app.GridLayout18 = uigridlayout(app.Panel7);
             app.GridLayout18.ColumnWidth = {'1x'};
             app.GridLayout18.RowHeight = {38, '1x'};
             app.GridLayout18.Padding = [16 12 16 12];
 
-            % Create Label23
             app.Label23 = uilabel(app.GridLayout18);
             app.Label23.FontSize = 13;
             app.Label23.FontColor = [0.2 0.27 0.33];
@@ -4693,7 +4072,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label23.Layout.Column = 1;
             app.Label23.Text = '复用策略｜分配策略';
 
-            % Create Label22
             app.Label22 = uilabel(app.GridLayout18);
             app.Label22.FontSize = 17;
             app.Label22.FontWeight = 'bold';
@@ -4702,19 +4080,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label22.Layout.Column = 1;
             app.Label22.Text = '调用策略';
 
-            % Create Panel6
             app.Panel6 = uipanel(app.GridLayout4);
             app.Panel6.BackgroundColor = [0.96 0.96 0.96];
             app.Panel6.Layout.Row = 3;
             app.Panel6.Layout.Column = 1;
 
-            % Create GridLayout17
             app.GridLayout17 = uigridlayout(app.Panel6);
             app.GridLayout17.ColumnWidth = {'1x'};
             app.GridLayout17.RowHeight = {38, '1x'};
             app.GridLayout17.Padding = [16 12 16 12];
 
-            % Create Label21
             app.Label21 = uilabel(app.GridLayout17);
             app.Label21.WordWrap = 'on';
             app.Label21.FontSize = 13;
@@ -4723,7 +4098,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label21.Layout.Column = 1;
             app.Label21.Text = '控制能力｜可诊断性';
 
-            % Create Label20
             app.Label20 = uilabel(app.GridLayout17);
             app.Label20.FontSize = 17;
             app.Label20.FontWeight = 'bold';
@@ -4732,19 +4106,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label20.Layout.Column = 1;
             app.Label20.Text = '可重构评价';
 
-            % Create Panel5
             app.Panel5 = uipanel(app.GridLayout4);
             app.Panel5.BackgroundColor = [0.96 0.96 0.96];
             app.Panel5.Layout.Row = 2;
             app.Panel5.Layout.Column = 3;
 
-            % Create GridLayout16
             app.GridLayout16 = uigridlayout(app.Panel5);
             app.GridLayout16.ColumnWidth = {'1x'};
             app.GridLayout16.RowHeight = {38, '1x'};
             app.GridLayout16.Padding = [16 12 16 12];
 
-            % Create Label19
             app.Label19 = uilabel(app.GridLayout16);
             app.Label19.FontSize = 13;
             app.Label19.FontColor = [0.2 0.27 0.33];
@@ -4752,7 +4123,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label19.Layout.Column = 1;
             app.Label19.Text = '标况｜单台故障｜多台故障';
 
-            % Create Label18
             app.Label18 = uilabel(app.GridLayout16);
             app.Label18.FontSize = 17;
             app.Label18.FontWeight = 'bold';
@@ -4761,19 +4131,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label18.Layout.Column = 1;
             app.Label18.Text = '可重构判断';
 
-            % Create Panel3
             app.Panel3 = uipanel(app.GridLayout4);
             app.Panel3.BackgroundColor = [0.96 0.96 0.96];
             app.Panel3.Layout.Row = 2;
             app.Panel3.Layout.Column = 2;
 
-            % Create GridLayout14
             app.GridLayout14 = uigridlayout(app.Panel3);
             app.GridLayout14.ColumnWidth = {'1x'};
             app.GridLayout14.RowHeight = {38, '1x'};
             app.GridLayout14.Padding = [16 12 16 12];
 
-            % Create Label15
             app.Label15 = uilabel(app.GridLayout14);
             app.Label15.FontSize = 13;
             app.Label15.FontColor = [0.2 0.27 0.33];
@@ -4781,7 +4148,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label15.Layout.Column = 1;
             app.Label15.Text = '安装约束｜优化算法｜布局显示';
 
-            % Create Label14
             app.Label14 = uilabel(app.GridLayout14);
             app.Label14.FontSize = 17;
             app.Label14.FontWeight = 'bold';
@@ -4790,19 +4156,16 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label14.Layout.Column = 1;
             app.Label14.Text = '配置优化';
 
-            % Create Panel2
             app.Panel2 = uipanel(app.GridLayout4);
             app.Panel2.BackgroundColor = [0.96 0.96 0.96];
             app.Panel2.Layout.Row = 2;
             app.Panel2.Layout.Column = 1;
 
-            % Create GridLayout13
             app.GridLayout13 = uigridlayout(app.Panel2);
             app.GridLayout13.ColumnWidth = {'1x'};
             app.GridLayout13.RowHeight = {38, '1x'};
             app.GridLayout13.Padding = [16 12 16 12];
 
-            % Create Label13
             app.Label13 = uilabel(app.GridLayout13);
             app.Label13.FontSize = 13;
             app.Label13.FontColor = [0.2 0.27 0.33];
@@ -4810,7 +4173,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label13.Layout.Column = 1;
             app.Label13.Text = '任务场景｜参数设置';
 
-            % Create Label12
             app.Label12 = uilabel(app.GridLayout13);
             app.Label12.FontSize = 17;
             app.Label12.FontWeight = 'bold';
@@ -4819,7 +4181,6 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label12.Layout.Column = 1;
             app.Label12.Text = '输入条件';
 
-            % Create Label3
             app.Label3 = uilabel(app.GridLayout4);
             app.Label3.HorizontalAlignment = 'center';
             app.Label3.FontSize = 24;
@@ -4829,27 +4190,23 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label3.Layout.Column = [1 3];
             app.Label3.Text = {'机动飞行器姿轨耦合复用推力器'; '故障下的可重构性设计'};
 
-            % Create NavigationPanel
             app.NavigationPanel = uipanel(app.BodyGrid);
             app.NavigationPanel.Title = '功能导航';
             app.NavigationPanel.BackgroundColor = [0.93 0.95 0.97];
             app.NavigationPanel.Layout.Row = 1;
             app.NavigationPanel.Layout.Column = 1;
 
-            % Create GridLayout3
             app.GridLayout3 = uigridlayout(app.NavigationPanel);
             app.GridLayout3.ColumnWidth = {'1x'};
             app.GridLayout3.RowHeight = {'1x', 55};
             app.GridLayout3.Padding = [8 12 8 8];
 
-            % Create Button1
             app.Button1 = uibutton(app.GridLayout3, 'push');
-            app.Button1.ButtonPushedFcn = createCallbackFcn(app, @HelpButtonPushed, true);
+            app.Button1.ButtonPushedFcn = createCallbackFcn(app, @PrintResultsButtonPushed, true);
             app.Button1.Layout.Row = 2;
             app.Button1.Layout.Column = 1;
-            app.Button1.Text = '使用说明';
+            app.Button1.Text = '打印结果';
 
-            % Create NavigationList
             app.NavigationList = uilistbox(app.GridLayout3);
             app.NavigationList.Items = {'项目首页', '输入条件', '配置优化', '可重构判断', '可重构评价', '调用策略', '闭环仿真'};
             app.NavigationList.ValueChangedFcn = createCallbackFcn(app, @NavigationListValueChanged, true);
@@ -4858,34 +4215,29 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.NavigationList.Layout.Column = 1;
             app.NavigationList.Value = '项目首页';
 
-            % Create HeaderPanel
             app.HeaderPanel = uipanel(app.RootGrid);
             app.HeaderPanel.BorderType = 'none';
             app.HeaderPanel.Layout.Row = 1;
             app.HeaderPanel.Layout.Column = 1;
 
-            % Create GridLayout1
             app.GridLayout1 = uigridlayout(app.HeaderPanel);
             app.GridLayout1.ColumnWidth = {'1x', 104, 104, 104, 15};
             app.GridLayout1.RowHeight = {55};
             app.GridLayout1.Padding = [20 10 12 10];
             app.GridLayout1.BackgroundColor = [0.075 0.2 0.32];
 
-            % Create ImportButton
             app.ImportButton = uibutton(app.GridLayout1, 'push');
             app.ImportButton.ButtonPushedFcn = createCallbackFcn(app, @ImportButtonPushed, true);
             app.ImportButton.Layout.Row = 1;
             app.ImportButton.Layout.Column = 4;
             app.ImportButton.Text = '导出布局';
 
-            % Create OpenButton
             app.OpenButton = uibutton(app.GridLayout1, 'push');
             app.OpenButton.ButtonPushedFcn = createCallbackFcn(app, @OpenButtonPushed, true);
             app.OpenButton.Layout.Row = 1;
             app.OpenButton.Layout.Column = 3;
             app.OpenButton.Text = '导出参数';
 
-            % Create Label1
             app.Label1 = uilabel(app.GridLayout1);
             app.Label1.FontSize = 22;
             app.Label1.FontWeight = 'bold';
@@ -4894,24 +4246,19 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             app.Label1.Layout.Column = 1;
             app.Label1.Text = 'RC-Designer  可重构性设计软件';
 
-            % Show the figure after all components are created
             app.UIFigure.Visible = 'on';
         end
     end
 
-    % App creation and deletion
     methods (Access = public)
 
-        % Construct app
         function app = RCDesignerPrototype
+            % 创建软件界面实例。
 
-            % Create UIFigure and components
             createComponents(app)
 
-            % Register the app with App Designer
             registerApp(app, app.UIFigure)
 
-            % Execute the startup function
             runStartupFcn(app, @startupFcn)
 
             if nargout == 0
@@ -4919,10 +4266,9 @@ classdef RCDesignerPrototype < matlab.apps.AppBase
             end
         end
 
-        % Code that executes before app deletion
         function delete(app)
+            % 关闭界面并释放资源。
 
-            % Delete UIFigure when app is deleted
             delete(app.UIFigure)
         end
     end
